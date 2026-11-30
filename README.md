@@ -2,6 +2,12 @@
 
 API REST para gerenciamento de bebidas e categorias, desenvolvida com **ASP.NET Core 10 LTS**, **Entity Framework Core** e **SQL Server**. O projeto inclui autenticação JWT, autorização por roles, testes automatizados e execução com Docker Compose.
 
+## Documentação operacional
+
+- [Operação e diagnóstico](docs/OPERATIONS.md)
+- [Backup e recuperação](docs/DISASTER-RECOVERY.md)
+- [Publicação e rollback](docs/DEPLOYMENT.md)
+
 ## Tecnologias
 
 - C# e .NET 10 LTS / ASP.NET Core Web API
