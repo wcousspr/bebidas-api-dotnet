@@ -111,7 +111,48 @@ Para verificar logs:
 docker compose logs --tail=50 api
 ```
 
-> O banco Docker é independente do LocalDB. O seed inicializa as roles `Admin` e `User`. Para promover um usuário em um banco local que já possui um administrador, autentique-se com essa conta e use `POST /api/account/users/{userId}/roles/admin`. Um banco local novo não tem bootstrap automático de administrador. O provisionamento da primeira conta precisa de um procedimento explícito e aprovado para esse banco isolado.
+> O banco Docker é independente do LocalDB. O seed inicializa as roles `Admin` e `User`. Para promover um usuário em um banco local que já possui um administrador, autentique-se com essa conta e use `POST /api/account/users/{userId}/roles/admin`. Para um banco sem administrador, siga o procedimento de provisionamento abaixo.
+
+## Provisionamento do primeiro administrador
+
+O projeto Console `AdminProvisioning` atribui a role `Admin` a uma conta existente em um banco sem administradores. Ele roda separadamente da API, sem endpoint, migrations ou criação automática de usuário. A role `Admin` precisa existir. Cadastre antes a conta pelo fluxo normal e obtenha o ID exato do usuário por um canal autorizado. O provisionamento exige uma conta apta a entrar segundo o Identity, com senha cadastrada e sem bloqueio. As exigências de confirmação são as mesmas configuradas pela API.
+
+Injete a conexão em `CDB_ADMIN_SQL_CONNECTION` por um cofre ou mecanismo equivalente que a forneça apenas ao processo. Não cole valores reais em histórico de shell, comandos, arquivos do repositório ou logs. Configure também `CDB_ADMIN_ENVIRONMENT` com o nome do ambiente e, opcionalmente, `CDB_ADMIN_OPERATOR` com um identificador interno sem dados pessoais. Esse identificador é declaratório e não autentica o operador.
+
+No ambiente local, use conexão TCP em `127.0.0.1` com porta explícita e catálogo igual ao argumento `--database`. Obtenha o nome efetivo do servidor e do banco consultando `SERVERPROPERTY('ServerName')` e `DB_NAME()` numa sessão autorizada. Exemplo com nomes fictícios:
+
+```powershell
+$env:CDB_ADMIN_ENVIRONMENT = 'Development'
+dotnet run --project AdminProvisioning -c Release -- --environment Development --server sql-local --database bares-local --user usuario-ficticio --dry-run
+dotnet run --project AdminProvisioning -c Release -- --environment Development --server sql-local --database bares-local --user usuario-ficticio
+```
+
+O dry-run só lê o banco e não reserva a oportunidade de promoção. Na execução de escrita, digite no terminal exatamente a frase mostrada, que inclui ambiente, servidor, banco e ID alvo. A entrada redirecionada é recusada. A ferramenta repete as verificações em uma transação SQL com bloqueio exclusivo para serializar execuções do Console. O alvo já administrador retorna sucesso idempotente. Se existir outro administrador, use o endpoint protegido de promoção com uma conta administrativa existente. Após a atribuição, faça novo login para obter um JWT com a role.
+
+### Execução excepcional autorizada em produção
+
+1. Obtenha autorização registrada. Confirme com outro operador a instância Azure SQL, o banco e o ID exato da conta cadastrada. Se existir um administrador acessível, use o fluxo administrativo normal.
+2. Em estação autorizada, injete uma credencial temporária com os privilégios mínimos para ler o Identity e atribuir a role. Use o nome Azure SQL esperado, TLS com validação de certificado e o catálogo explícito. Configure `CDB_ADMIN_ENVIRONMENT=Production`.
+3. Rode primeiro a simulação. Somente após verificar o resultado e receber autorização para escrever, repita a execução retirando apenas `--dry-run` e confirme a frase no terminal.
+
+```powershell
+dotnet run --project AdminProvisioning -c Release -- --environment Production --server azure-sql-ficticio --database bares-ficticio --user usuario-ficticio --allow-production --dry-run
+```
+
+4. Guarde o resultado JSON no registro de mudança, confirme a role com novo dry-run e verifique o login. Remova as variáveis do processo e revogue a credencial temporária. Se houver falha de conexão durante o commit, confira o estado com dry-run antes de tentar novamente.
+
+O bloqueio protege execuções concorrentes da ferramenta no mesmo banco. Coordene qualquer alteração administrativa paralela por outros meios. Se já existir um administrador sem acesso, o Console mantém o bloqueio. Recupere a conta existente por procedimento aprovado. Não há opção de forçar a criação de outro administrador.
+
+| Código | Resultado |
+| --- | --- |
+| `0` | Provisionado, já administrador ou dry-run permitido. Consulte `result` no JSON. |
+| `2` | Argumentos, ambiente ou destino inválidos. |
+| `3` | Usuário ou role ausente, conta inelegível ou outro administrador existente. |
+| `4` | Confirmação ausente ou recusada. |
+| `5` | Falha operacional, bloqueio indisponível ou rejeição/verificação do Identity. |
+| `130` | Operação cancelada antes do commit. |
+
+Os testes SQL do Console precisam de um SQL Server Developer descartável no loopback, com `CDB_ADMIN_TEST_SQL` apontando para o catálogo `master`. Eles criam bancos de teste exclusivos e o descarte do container remove esses bancos. Sem essa configuração, somente os casos que exigem SQL são ignorados. Nunca aponte essa variável para uma instalação compartilhada.
 
 ## Executando sem Docker
 

@@ -172,21 +172,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 
 
-builder.Services
-    .AddIdentityCore<Usuario>(options =>
-    {
-        options.Password.RequiredLength = 6;
-        options.Password.RequireDigit = true;
-        options.Password.RequireLowercase = true;
-        options.Password.RequireUppercase = true;
-        options.Password.RequireNonAlphanumeric = false;
-
-        options.User.RequireUniqueEmail = true;
-        LoginSecurityExtensions.ConfigureLoginLockout(options);
-    })
-    .AddRoles<IdentityRole>()
-    .AddSignInManager()
-    .AddEntityFrameworkStores<AppDbContext>();
+builder.Services.AddProjectIdentity();
 
 builder.Services.AddApplicationServices();
 builder.Services.AddScoped<IImageStorageService, CloudinaryImageStorageService>();
