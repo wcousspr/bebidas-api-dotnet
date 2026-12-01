@@ -9,6 +9,9 @@ using static System.Net.WebRequestMethods;
 using crudEbancoDist8.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using crudEbancoDist8.Authorization;
+using crudEbancoDist8.Concurrency;
+using crudEbancoDist8.Interface;
+using Microsoft.Extensions.Options;
 
 namespace crudEbancoDist8.Controllers
 
@@ -20,10 +23,12 @@ namespace crudEbancoDist8.Controllers
     public class BebidasController : ControllerBase
     {
         private readonly IBebidasService _bebidasService;
+        private readonly bool _requireIfMatch;
 
-        public BebidasController(IBebidasService bebidasService)
+        public BebidasController(IBebidasService bebidasService, IOptions<ConcurrencyOptions>? concurrency = null)
         {
             _bebidasService = bebidasService;
+            _requireIfMatch = concurrency?.Value.RequireIfMatch ?? false;
         }
 
         [AllowAnonymous]
@@ -60,6 +65,15 @@ namespace crudEbancoDist8.Controllers
         }
 
 
+        [HttpGet("{id:int}/edicao")]
+        [Authorize(Policy = AppPolicies.GerenciarBebidas)]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> GetBebidaForEdit(int id)
+        {
+            var snapshot = await _bebidasService.GetForEditAsync(id);
+            return snapshot is null ? NotFound() : CatalogConcurrency.EditResponse(this, snapshot);
+        }
+
         [HttpPost("{id:int}/imagem")]
         [Authorize(Policy = AppPolicies.GerenciarBebidas)]
         [Consumes("multipart/form-data")]
@@ -87,10 +101,18 @@ namespace crudEbancoDist8.Controllers
                 });
             }
 
-            var imagem = await _bebidasService.UploadImageAsync(
-                id,
-                file,
-                cancellationToken);
+            if (CatalogConcurrency.ReadIfMatch(this, _requireIfMatch, out var precondition) is { } invalid)
+                return invalid;
+
+            StoredImageResult? imagem;
+            try
+            {
+                imagem = await _bebidasService.UploadImageAsync(id, file, cancellationToken, precondition);
+            }
+            catch (Exception error) when (error is StaleEditException or DbUpdateConcurrencyException)
+            {
+                return CatalogConcurrency.Stale(this);
+            }
 
             if (imagem == null)
             {
@@ -158,7 +180,18 @@ namespace crudEbancoDist8.Controllers
                     message = "O identificador deve ser maior que zero."
                 });
             }
-            var resultado = await _bebidasService.UpdateAsync(id, updateBebidaDto);
+            if (CatalogConcurrency.ReadIfMatch(this, _requireIfMatch, out var precondition) is { } invalid)
+                return invalid;
+
+            (ReadBebidaDto? Bebida, string? Erro) resultado;
+            try
+            {
+                resultado = await _bebidasService.UpdateAsync(id, updateBebidaDto, precondition);
+            }
+            catch (Exception error) when (error is StaleEditException or DbUpdateConcurrencyException)
+            {
+                return CatalogConcurrency.Stale(this);
+            }
 
             if (resultado.Erro == "bebida_nao_encontrada")
             {
@@ -193,7 +226,18 @@ namespace crudEbancoDist8.Controllers
                 });
             }
 
-            var excluida = await _bebidasService.DeleteAsync(id);
+            if (CatalogConcurrency.ReadIfMatch(this, _requireIfMatch, out var precondition) is { } invalid)
+                return invalid;
+
+            bool excluida;
+            try
+            {
+                excluida = await _bebidasService.DeleteAsync(id, precondition);
+            }
+            catch (Exception error) when (error is StaleEditException or DbUpdateConcurrencyException)
+            {
+                return CatalogConcurrency.Stale(this);
+            }
 
             if (!excluida)
             {

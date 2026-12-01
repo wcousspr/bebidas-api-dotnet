@@ -7,6 +7,9 @@ using crudEbancoDist8.DTOs;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using crudEbancoDist8.Authorization;
+using crudEbancoDist8.Concurrency;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Options;
 
 
 namespace crudEbancoDist8.Controllers
@@ -19,10 +22,12 @@ namespace crudEbancoDist8.Controllers
     {
 
         private readonly AppDbContext _context;
+        private readonly bool _requireIfMatch;
 
-        public CategoriasController(AppDbContext context)
+        public CategoriasController(AppDbContext context, IOptions<ConcurrencyOptions>? concurrency = null)
         {
             _context = context;
+            _requireIfMatch = concurrency?.Value.RequireIfMatch ?? false;
         }
 
         
@@ -66,18 +71,38 @@ namespace crudEbancoDist8.Controllers
             return Ok(categoria);
         }
 
+        [HttpGet("{id:int}/edicao")]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> GetCategoriaForEdit(int id)
+        {
+            var categoria = await _context.Categorias.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id);
+            return categoria is null ? NotFound() : CatalogConcurrency.EditResponse(this,
+                new EditSnapshot<CategoriaEdicaoDto>(CategoriaEdicaoDto.From(categoria), categoria.RowVersion));
+        }
+
         [Authorize(Roles = AppRoles.Admin)]
         [HttpPut("{id}")]
 
         public async Task<IActionResult> UpdateCategoria(int id, [FromBody] UpdateCategoriasDto categoriaDto)
         {
+            if (CatalogConcurrency.ReadIfMatch(this, _requireIfMatch, out var precondition) is { } invalid)
+                return invalid;
+
             var categoria = await _context.Categorias.FindAsync(id);
             if (categoria == null)
             {
                 return NotFound();
             }
-            categoria.Name = categoriaDto.Name;
-            await _context.SaveChangesAsync();
+            try
+            {
+                CheckVersion(categoria, precondition);
+                categoria.Name = categoriaDto.Name;
+                await _context.SaveChangesAsync();
+            }
+            catch (Exception error) when (error is StaleEditException or DbUpdateConcurrencyException)
+            {
+                return CatalogConcurrency.Stale(this);
+            }
             return NoContent();
         }
 
@@ -93,6 +118,9 @@ namespace crudEbancoDist8.Controllers
                 });
             }
 
+            if (CatalogConcurrency.ReadIfMatch(this, _requireIfMatch, out var precondition) is { } invalid)
+                return invalid;
+
             var categoria = await _context.Categorias
                 .FirstOrDefaultAsync(c => c.Id == id);
 
@@ -104,23 +132,37 @@ namespace crudEbancoDist8.Controllers
                 });
             }
 
-            var possuiBebidas = await _context.Bebidas
-                .AnyAsync(b => b.CategoryId == id);
-
-            if (possuiBebidas)
+            try
             {
-                return Conflict(new
-                {
-                    message =
-                        "Não é possível excluir uma categoria que possui bebidas."
-                });
+                CheckVersion(categoria, precondition);
+                if (await _context.Bebidas.AnyAsync(b => b.CategoryId == id))
+                    return CategoryInUse();
+                _context.Categorias.Remove(categoria);
+                await _context.SaveChangesAsync();
             }
-
-            _context.Categorias.Remove(categoria);
-            await _context.SaveChangesAsync();
+            catch (Exception error) when (error is StaleEditException or DbUpdateConcurrencyException)
+            {
+                return CatalogConcurrency.Stale(this);
+            }
+            catch (DbUpdateException error) when (error.InnerException is SqlException sql &&
+                sql.Errors.Cast<SqlError>().Any(e => e.Number == 547 &&
+                    e.Message.Contains("FK_Bebidas_Categorias_CategoryId", StringComparison.Ordinal)))
+            {
+                return CategoryInUse();
+            }
 
             return NoContent();
         }
+
+        private void CheckVersion(Categoria categoria, EditPrecondition? precondition)
+        {
+            if (precondition is not null)
+                CatalogConcurrency.Verify(precondition, _context.Entry(categoria).Property(c => c.RowVersion),
+                    CategoriaEdicaoDto.From(categoria));
+        }
+
+        private ConflictObjectResult CategoryInUse() =>
+            Conflict(new { message = "Não é possível excluir uma categoria que possui bebidas." });
 
     }
 }

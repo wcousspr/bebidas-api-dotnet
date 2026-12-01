@@ -21,5 +21,8 @@ namespace crudEbancoDist8.Models
         public string? ImageUrl { get; set; }
 
         public string? ImagePublicId { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public byte[] RowVersion { get; private set; } = [];
     }
 }

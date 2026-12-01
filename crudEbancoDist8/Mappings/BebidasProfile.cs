@@ -19,6 +19,7 @@ public class BebidasProfile : Profile
 
         // DTO de criação → entidade
         CreateMap<CreateBebidaDto, Bebidas>()
+            .ForMember(destino => destino.RowVersion, opcao => opcao.Ignore())
             .ForMember(
                 destino => destino.Id,
                 opcao => opcao.Ignore()
@@ -30,6 +31,7 @@ public class BebidasProfile : Profile
 
         // DTO de atualização → entidade existente
         CreateMap<UpdateBebidaDto, Bebidas>()
+            .ForMember(destino => destino.RowVersion, opcao => opcao.Ignore())
             .ForMember(
                 destino => destino.Id,
                 opcao => opcao.Ignore()

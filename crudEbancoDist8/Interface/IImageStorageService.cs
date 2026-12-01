@@ -7,6 +7,7 @@ public interface IImageStorageService
 {
     Task<StoredImageResult> UploadAsync(
         IFormFile file,
+        string publicId,
         CancellationToken cancellationToken = default);
 
     Task DeleteAsync(
