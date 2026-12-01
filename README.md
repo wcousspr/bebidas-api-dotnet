@@ -188,6 +188,12 @@ Endpoints protegidos podem exigir a role **Admin**. Uma conta recém-cadastrada 
 
 ## Testes e integração contínua
 
+O [contrato administrativo de concorrência](docs/DEPLOYMENT.md#concorrencia-nas-edicoes) descreve os endpoints de edição, `ETag`, `If-Match` e a ativação gradual das precondições.
+
+A substituição de imagem preserva a versão anterior, inclusive quando registros legados compartilham a URL sem registrar o identificador do asset. A API ainda tenta compensar uploads comprovadamente perdedores. O armazenamento pode crescer até a Etapa 125, que tratará da reconciliação de mídia e da coleta de órfãos.
+
+Os fixtures SQLite exercitam o comportamento da aplicação e ignoram `RowVersion` em um contexto exclusivo de testes. SQLite não gera o `rowversion` nativo do SQL Server. Para validar as migrations e os conflitos reais das entidades de catálogo, execute também os testes de persistência em SQL Server Developer descartável no loopback. Eles usam `CDB_ADMIN_TEST_SQL` com catálogo inicial `master`, a mesma configuração dos testes do Console. Os bancos criados pelos testes são descartados junto com o container.
+
 Após restore e build Release, execute os testes unitários e de integração a partir da raiz:
 
 ```powershell

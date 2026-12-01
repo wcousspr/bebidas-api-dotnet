@@ -32,7 +32,8 @@ public sealed class LoginSecurityTests : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddAuthentication();
-        services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
+        services.AddScoped<AppDbContext>(_ => new SqliteTestDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options));
         services.AddIdentityCore<Usuario>(LoginSecurityExtensions.ConfigureLoginLockout)
             .AddRoles<IdentityRole>().AddEntityFrameworkStores<AppDbContext>().AddSignInManager();
         _provider = services.BuildServiceProvider();

@@ -6,5 +6,8 @@
         public string Name { get; set; } = string.Empty;
 
         public List<Bebidas> Bebidas { get; set; } = new();
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public byte[] RowVersion { get; private set; } = [];
     }
 }

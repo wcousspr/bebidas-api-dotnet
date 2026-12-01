@@ -38,6 +38,7 @@ public class CloudinaryImageStorageService : IImageStorageService
 
     public async Task<StoredImageResult> UploadAsync(
     IFormFile file,
+        string publicId,
         CancellationToken cancellationToken = default)
     {
         const long maxSize = 5 * 1024 * 1024;
@@ -69,9 +70,9 @@ public class CloudinaryImageStorageService : IImageStorageService
                 file.FileName,
                 stream),
 
-            Folder = "codigo-dos-bares/produtos",
+            PublicId = publicId,
             UseFilename = false,
-            UniqueFilename = true
+            Overwrite = false
         };
 
         var result = await _cloudinary.Value.UploadAsync(
@@ -80,7 +81,7 @@ public class CloudinaryImageStorageService : IImageStorageService
 
         if (result.Error != null ||
             string.IsNullOrWhiteSpace(result.SecureUrl?.ToString()) ||
-            string.IsNullOrWhiteSpace(result.PublicId))
+            !string.Equals(result.PublicId, publicId, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
                 "Falha ao enviar imagem para o Cloudinary.");
@@ -110,7 +111,8 @@ public class CloudinaryImageStorageService : IImageStorageService
             ResourceType = ResourceType.Image
         };
 
-        var result = await _cloudinary.Value.DestroyAsync(deleteParams);
+        // The SDK does not accept a cancellation token on this overload.
+        var result = await _cloudinary.Value.DestroyAsync(deleteParams).WaitAsync(cancellationToken);
 
         if (result.Error != null ||
             (result.Result != "ok" && result.Result != "not found"))

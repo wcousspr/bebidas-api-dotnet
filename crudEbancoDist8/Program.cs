@@ -44,11 +44,15 @@ builder.Services.AddCors(options =>
                   "http://localhost:5173",
                   "https://codigo-dos-bares.onrender.com")
               .AllowAnyHeader()
-              .AllowAnyMethod();
+              .AllowAnyMethod()
+              .WithExposedHeaders("ETag");
     });
 });
 
 builder.Services.AddControllers(options => options.Filters.Add<ProblemTraceFilter>());
+builder.Services.AddOptions<crudEbancoDist8.Concurrency.ConcurrencyOptions>()
+    .BindConfiguration("Concurrency")
+    .ValidateOnStart();
 builder.Services.AddOptions<CompartilhamentoOptions>()
     .BindConfiguration(CompartilhamentoOptions.SectionName)
     .Validate(

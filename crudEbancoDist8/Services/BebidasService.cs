@@ -1,4 +1,4 @@
-﻿using crudEbancoDist.Data;
+using crudEbancoDist.Data;
 using crudEbancoDist8.DTOs;
 using Microsoft.EntityFrameworkCore;
 using crudEbancoDist8.Models;
@@ -7,6 +7,7 @@ using crudEbancoDist8.Interfaces;
 using AutoMapper;
 using AutoMapper.QueryableExtensions;
 using crudEbancoDist8.Interface;
+using crudEbancoDist8.Concurrency;
 
 namespace crudEbancoDist8.Services;
 
@@ -17,17 +18,21 @@ public class BebidasService : IBebidasService
     private readonly IMapper _mapper;
     private readonly ILogger<BebidasService> _logger;
     private readonly IImageStorageService _imageStorageService;
+    private readonly IServiceScopeFactory _scopes;
+    private static readonly TimeSpan RecoveryTimeout = TimeSpan.FromSeconds(5);
 
     public BebidasService(
         AppDbContext context,
         IMapper mapper,
         ILogger<BebidasService> logger,
-        IImageStorageService imageStorageService)
+        IImageStorageService imageStorageService,
+        IServiceScopeFactory scopes)
     {
         _context = context;
         _mapper = mapper;
         _logger = logger;
         _imageStorageService = imageStorageService;
+        _scopes = scopes;
     }
 
 
@@ -57,10 +62,17 @@ public class BebidasService : IBebidasService
 
 
 
+    public async Task<EditSnapshot<BebidaEdicaoDto>?> GetForEditAsync(int id)
+    {
+        var bebida = await _context.Bebidas.AsNoTracking().SingleOrDefaultAsync(b => b.Id == id);
+        return bebida is null ? null : new(BebidaEdicaoDto.From(bebida), bebida.RowVersion);
+    }
+
     public async Task<StoredImageResult?> UploadImageAsync(
         int bebidaId,
         IFormFile file,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditPrecondition? precondition = null)
     {
         var bebida = await _context.Bebidas
             .FirstOrDefaultAsync(
@@ -76,72 +88,111 @@ public class BebidasService : IBebidasService
             return null;
         }
 
-        // Guarda o identificador da imagem anterior.
-        var imagemAntigaPublicId = bebida.ImagePublicId;
-
-        // Envia a nova imagem ao Cloudinary.
-        var novaImagem = await _imageStorageService.UploadAsync(
-            file,
-            cancellationToken);
-
+        CheckVersion(bebida, precondition);
+        var previousId = bebida.ImagePublicId;
+        var attemptedId = $"codigo-dos-bares/produtos/{Guid.NewGuid():N}";
+        StoredImageResult uploaded;
         try
         {
-            // Atualiza os dados da bebida.
-            bebida.ImageUrl = novaImagem.Url;
-            bebida.ImagePublicId = novaImagem.PublicId;
-
-            // Confirma a alteração no banco.
-            await _context.SaveChangesAsync(cancellationToken);
+            uploaded = await _imageStorageService.UploadAsync(file, attemptedId, cancellationToken);
+            if (!string.Equals(uploaded.PublicId, attemptedId, StringComparison.Ordinal) ||
+                string.Equals(uploaded.PublicId, previousId, StringComparison.Ordinal))
+                throw new InvalidOperationException("O armazenamento não confirmou o novo identificador da imagem.");
         }
-        catch
+        catch (Exception error)
         {
-            // Se o banco falhar, tenta remover a nova imagem.
-            try
-            {
-                await _imageStorageService.DeleteAsync(
-                    novaImagem.PublicId,
-                    CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(
-                    "Falha ao limpar imagem após erro no banco. BebidaId: {BebidaId}, ErrorType: {ErrorType}",
-                    bebidaId, ex.GetType().Name);
-            }
-
+            _logger.LogWarning(
+                "Upload sem confirmação. BebidaId: {BebidaId}. PublicId tentado: {PublicId}. Tipo: {ErrorType}",
+                bebidaId, attemptedId, error.GetType().Name);
             throw;
         }
 
-        // Somente após salvar no banco, remove a imagem antiga.
-        if (!string.IsNullOrWhiteSpace(imagemAntigaPublicId) &&
-            imagemAntigaPublicId != novaImagem.PublicId)
+        var saveStarted = false;
+        try
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            bebida.ImageUrl = uploaded.Url;
+            bebida.ImagePublicId = uploaded.PublicId;
+            await _context.Database.CreateExecutionStrategy().ExecuteAsync(async token =>
             {
-                await _imageStorageService.DeleteAsync(
-                    imagemAntigaPublicId,
-                    CancellationToken.None);
-            }
-            catch (Exception ex)
+                // The active strategy suppresses nested EF retries. A transient error may
+                // arrive after commit, so a second invocation must never send another UPDATE.
+                if (saveStarted)
+                    throw new ImageWriteReplayBlockedException();
+
+                token.ThrowIfCancellationRequested();
+                saveStarted = true;
+                await _context.SaveChangesAsync(token);
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await CompensateUploadAsync(bebidaId, uploaded.PublicId, "concurrency");
+            throw;
+        }
+        catch (OperationCanceledException) when (!saveStarted)
+        {
+            await CompensateUploadAsync(bebidaId, uploaded.PublicId, "cancelled-before-save");
+            throw;
+        }
+        catch (Exception error)
+        {
+            if (await IsPersistedAsync(bebidaId, uploaded))
             {
-                // Não desfaz a gravação: a nova imagem já está salva.
-                _logger.LogWarning(
-                    "Imagem atualizada, mas não foi possível excluir a imagem anterior. BebidaId: {BebidaId}, ErrorType: {ErrorType}",
-                    bebidaId, ex.GetType().Name);
+                _logger.LogInformation(
+                    "Referência confirmada após falha de gravação. BebidaId: {BebidaId}. PublicId: {PublicId}",
+                    bebidaId, uploaded.PublicId);
+                return uploaded;
             }
+
+            _logger.LogWarning(
+                "Persistência de imagem sem confirmação. Asset preservado para revisão. BebidaId: {BebidaId}. PublicId: {PublicId}. Tipo: {ErrorType}",
+                bebidaId, uploaded.PublicId, error.GetType().Name);
+            throw;
         }
 
-        _logger.LogInformation(
-            "Imagem atualizada para bebida. BebidaId: {BebidaId}",
-            bebidaId);
-
-        return novaImagem;
+        _logger.LogInformation("Imagem atualizada para bebida. BebidaId: {BebidaId}", bebidaId);
+        return uploaded;
     }
 
+    private async Task<bool> IsPersistedAsync(int bebidaId, StoredImageResult image)
+    {
+        using var recovery = new CancellationTokenSource(RecoveryTimeout);
+        try
+        {
+            await using var scope = _scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var persisted = await db.Bebidas.AsNoTracking().Where(b => b.Id == bebidaId)
+                .Select(b => new { b.ImagePublicId, b.ImageUrl }).SingleOrDefaultAsync(recovery.Token);
+            return string.Equals(persisted?.ImagePublicId, image.PublicId, StringComparison.Ordinal) &&
+                string.Equals(persisted?.ImageUrl, image.Url, StringComparison.Ordinal);
+        }
+        catch (Exception error)
+        {
+            _logger.LogWarning(
+                "Reconciliação de imagem indisponível. BebidaId: {BebidaId}. PublicId: {PublicId}. Tipo: {ErrorType}",
+                bebidaId, image.PublicId, error.GetType().Name);
+            return false;
+        }
+    }
 
+    private async Task CompensateUploadAsync(int bebidaId, string publicId, string reason)
+    {
+        using var recovery = new CancellationTokenSource(RecoveryTimeout);
+        try
+        {
+            recovery.Token.ThrowIfCancellationRequested();
+            await _imageStorageService.DeleteAsync(publicId, recovery.Token).WaitAsync(recovery.Token);
+        }
+        catch (Exception error)
+        {
+            _logger.LogWarning(
+                "Exclusão de asset sem confirmação. BebidaId: {BebidaId}. PublicId: {PublicId}. Motivo: {Reason}. Tipo: {ErrorType}",
+                bebidaId, publicId, reason, error.GetType().Name);
+        }
+    }
 
-
-
+    private sealed class ImageWriteReplayBlockedException : Exception;
 
     public async Task<ReadBebidaDto?> CreateAsync(CreateBebidaDto createBebidaDto)
     {
@@ -178,7 +229,8 @@ public class BebidasService : IBebidasService
         };
     }
 
-    public async Task<(ReadBebidaDto? Bebida, string? Erro)> UpdateAsync(int id, UpdateBebidaDto updateBebidaDto)
+    public async Task<(ReadBebidaDto? Bebida, string? Erro)> UpdateAsync(
+        int id, UpdateBebidaDto updateBebidaDto, EditPrecondition? precondition = null)
     {
 
 
@@ -189,6 +241,8 @@ public class BebidasService : IBebidasService
         {
             return (null, "bebida_nao_encontrada");
         }
+
+        CheckVersion(bebida, precondition);
 
         var categoria = await _context.Categorias
             .AsNoTracking()
@@ -276,7 +330,7 @@ public class BebidasService : IBebidasService
         return resultado;
     }
 
-    public async Task<bool> DeleteAsync(int id)
+    public async Task<bool> DeleteAsync(int id, EditPrecondition? precondition = null)
     {
         var bebida = await _context.Bebidas
             .FirstOrDefaultAsync(b => b.Id == id);
@@ -289,6 +343,7 @@ public class BebidasService : IBebidasService
 
             return false;
         }
+        CheckVersion(bebida, precondition);
         _context.Bebidas.Remove(bebida);
         await _context.SaveChangesAsync();
         _logger.LogInformation(
@@ -298,6 +353,13 @@ public class BebidasService : IBebidasService
         );
         return true;
     }
+    private void CheckVersion(Bebidas bebida, EditPrecondition? precondition)
+    {
+        if (precondition is not null)
+            CatalogConcurrency.Verify(precondition, _context.Entry(bebida).Property(b => b.RowVersion),
+                BebidaEdicaoDto.From(bebida));
+    }
+
     public async Task<PagedResult<ReadBebidaDto>> GetPaginadoAsync(
     BebidasQueryDto filtros)
     {

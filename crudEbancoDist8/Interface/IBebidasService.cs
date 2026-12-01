@@ -1,5 +1,6 @@
 ﻿using crudEbancoDist8.DTOs;
 using crudEbancoDist8.Interface;
+using crudEbancoDist8.Concurrency;
 using Microsoft.AspNetCore.Http;
 
 
@@ -12,6 +13,7 @@ public interface IBebidasService
     Task<List<ReadBebidaDto>> GetAllAsync();
 
     Task<ReadBebidaDto?> GetByIdAsync(int id);
+    Task<EditSnapshot<BebidaEdicaoDto>?> GetForEditAsync(int id);
 
     Task<List<ReadBebidaDto>?> CreateBebidasInLote(
     List<CreateBebidaDto> dtos);
@@ -21,9 +23,9 @@ public interface IBebidasService
 
     Task<(ReadBebidaDto? Bebida, string? Erro)> UpdateAsync(
         int id,
-        UpdateBebidaDto updateBebidaDto);
+        UpdateBebidaDto updateBebidaDto, EditPrecondition? precondition = null);
 
-    Task<bool> DeleteAsync(int id);
+    Task<bool> DeleteAsync(int id, EditPrecondition? precondition = null);
 
     Task<PagedResult<ReadBebidaDto>> GetPaginadoAsync(
     BebidasQueryDto filtros);
@@ -31,7 +33,8 @@ public interface IBebidasService
     Task<StoredImageResult?> UploadImageAsync(
     int bebidaId,
     IFormFile file,
-    CancellationToken cancellationToken = default);
+    CancellationToken cancellationToken = default,
+    EditPrecondition? precondition = null);
 }
 
 

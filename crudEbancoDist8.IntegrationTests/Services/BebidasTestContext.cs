@@ -52,7 +52,7 @@ namespace crudEbancoDist8.IntegrationTests.Services
                         .UseSqlite(connection)
                         .Options;
 
-                context = new AppDbContext(options);
+                context = new SqliteTestDbContext(options);
 
                 await context.Database.EnsureCreatedAsync();
 
@@ -115,7 +115,8 @@ namespace crudEbancoDist8.IntegrationTests.Services
                     context,
                     mapper,
                     NullLogger<BebidasService>.Instance,
-                    imageStorageMock.Object);
+                    imageStorageMock.Object,
+                    provider.GetRequiredService<IServiceScopeFactory>());
 
                 return new BebidasTestContext(
                     connection,

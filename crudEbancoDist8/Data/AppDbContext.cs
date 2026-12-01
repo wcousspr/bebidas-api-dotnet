@@ -21,6 +21,9 @@ namespace crudEbancoDist.Data
         {
             base.OnModelCreating(modelBuilder);
 
+            modelBuilder.Entity<Bebidas>().Property(b => b.RowVersion).IsRowVersion();
+            modelBuilder.Entity<Categoria>().Property(c => c.RowVersion).IsRowVersion();
+
             modelBuilder.Entity<Bebidas>()
                 .Property(b => b.ImageUrl)
                 .HasMaxLength(2048);
