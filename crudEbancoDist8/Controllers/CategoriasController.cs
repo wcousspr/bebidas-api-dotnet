@@ -10,6 +10,8 @@ using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Concurrency;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
+using crudEbancoDist8.Idempotency;
+using crudEbancoDist8.Services;
 
 
 namespace crudEbancoDist8.Controllers
@@ -23,11 +25,14 @@ namespace crudEbancoDist8.Controllers
 
         private readonly AppDbContext _context;
         private readonly bool _requireIfMatch;
+        private readonly CatalogCreationHttp? _idempotency;
 
-        public CategoriasController(AppDbContext context, IOptions<ConcurrencyOptions>? concurrency = null)
+        public CategoriasController(AppDbContext context, IOptions<ConcurrencyOptions>? concurrency = null,
+            CatalogCreationHttp? idempotency = null)
         {
             _context = context;
             _requireIfMatch = concurrency?.Value.RequireIfMatch ?? false;
+            _idempotency = idempotency;
         }
 
         
@@ -47,11 +52,18 @@ namespace crudEbancoDist8.Controllers
 
         public async Task<IActionResult> CreateCategoria([FromBody] CreateCategoriasDto categoriaDto)
         {
-            var categoria = new Categoria { Name = categoriaDto.Name };
-            _context.Categorias.Add(categoria);
-            await _context.SaveChangesAsync();
+            if (_idempotency is not null && await _idempotency.CategoryAsync(this, categoriaDto) is { } keyed)
+                return keyed;
+
+            var categoria = await CatalogCreation.CategoryAsync(_context, categoriaDto);
             return Ok(categoria);
         }
+
+        [Authorize(Roles = AppRoles.Admin)]
+        [HttpPost("recuperacao")]
+        public Task<ActionResult> RecoverCategoria([FromServices] CatalogCreationHttp idempotency,
+            [FromBody] CreateCategoriasDto dto) =>
+            idempotency.RecoverAsync(this, CatalogOperation.CreateCategory, () => CatalogFingerprint.Category(dto));
 
         [Authorize(Roles = AppRoles.Admin)]
         [HttpGet("{id}")]

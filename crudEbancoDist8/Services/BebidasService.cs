@@ -196,37 +196,12 @@ public class BebidasService : IBebidasService
 
     public async Task<ReadBebidaDto?> CreateAsync(CreateBebidaDto createBebidaDto)
     {
-        var categoria = await _context.Categorias
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == createBebidaDto.CategoryId);
-
-        if (categoria == null)
-        {
+        var result = await CatalogCreation.DrinkAsync(_context, _mapper, createBebidaDto);
+        if (result is null)
             _logger.LogWarning("Tentativa de criar bebida com categoria inexistente. CategoryId: {CategoryId}", createBebidaDto.CategoryId);
-
-            return null;
-        }
-
-        var bebida = _mapper.Map<Bebidas>(createBebidaDto);
-        
-
-        _context.Bebidas.Add(bebida);
-        await _context.SaveChangesAsync();
-        _logger.LogInformation(
-        "Bebida criada. BebidaId: {BebidaId}, CategoryId: {CategoryId}",
-        bebida.Id,
-        bebida.CategoryId);
-
-
-        return new ReadBebidaDto
-        {
-            Id = bebida.Id,
-            Name = bebida.Name,
-            Description = bebida.Description,
-            Price = bebida.Price,
-            Quantity = bebida.Quantity,
-            Category = categoria.Name
-        };
+        else
+            _logger.LogInformation("Bebida criada. BebidaId: {BebidaId}, CategoryId: {CategoryId}", result.Id, createBebidaDto.CategoryId);
+        return result;
     }
 
     public async Task<(ReadBebidaDto? Bebida, string? Erro)> UpdateAsync(
@@ -285,50 +260,8 @@ public class BebidasService : IBebidasService
 
     }
 
-    public async Task<List<ReadBebidaDto>?> CreateBebidasInLote(
-    List<CreateBebidaDto> dtos)
-    {
-        // IDs distintos das categorias recebidas
-        var categoryIds = dtos
-            .Select(dto => dto.CategoryId)
-            .Distinct()
-            .ToList();
-
-        // Uma única consulta ao banco
-        var categorias = await _context.Categorias
-            .AsNoTracking()
-            .Where(c => categoryIds.Contains(c.Id))
-            .ToDictionaryAsync(c => c.Id);
-
-        // Se alguma categoria não foi encontrada
-        if (categorias.Count != categoryIds.Count)
-        {
-            return null;
-        }
-
-        var bebidas = _mapper.Map<List<Bebidas>>(dtos);
-
-        foreach (var bebida in bebidas)
-        {
-            bebida.Name = bebida.Name.Trim();
-        }
-
-        await _context.Bebidas.AddRangeAsync(bebidas);
-        await _context.SaveChangesAsync();
-
-        var resultado = bebidas
-            .Select(b => 
-            {
-                var dto = _mapper.Map<ReadBebidaDto>(b);
-
-                dto.Category = categorias[b.CategoryId].Name;
-
-                return dto;
-            })
-            .ToList();
-
-        return resultado;
-    }
+    public Task<List<ReadBebidaDto>?> CreateBebidasInLote(List<CreateBebidaDto> dtos) =>
+        CatalogCreation.BatchAsync(_context, _mapper, dtos);
 
     public async Task<bool> DeleteAsync(int id, EditPrecondition? precondition = null)
     {

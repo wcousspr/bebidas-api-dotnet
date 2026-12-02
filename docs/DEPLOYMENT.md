@@ -14,7 +14,7 @@ dotnet build crudEbancoDist8.slnx --configuration Release --no-restore
 dotnet test crudEbancoDist8.slnx --configuration Release --no-build --no-restore
 ```
 
-A validação local completa registrou **89 testes aprovados**. Na CI atual, **83** são executáveis e **6** dependem de SQL Server e são ignorados quando `CDB_ADMIN_TEST_SQL` não está configurado. Os seis casos foram validados separadamente em SQL Server Developer descartável, incluindo concorrência e rollback transacional. Automatizar esse fixture na CI é uma melhoria futura. Consulte o [README](../README.md#provisionamento-do-primeiro-administrador) para a configuração de teste isolada.
+A validação local da Etapa 123.5.4 aprovou **164 testes de backend** com a configuração completa e **52 testes de frontend**, totalizando **216 testes permanentes**. O CI atual não provisiona o fixture SQL Server Developer descartável exigido pelos **52 casos de backend** condicionados a `CDB_ADMIN_TEST_SQL`. Sem o fixture, esses casos são ignorados. A aprovação do CI não substitui a evidência de execução completa das duas suítes nos SHAs candidatos. A automação completa fica para a Etapa 126. Consulte o [README](../README.md#provisionamento-do-primeiro-administrador) para configurar o fixture.
 
 ## Render
 
@@ -42,7 +42,7 @@ O startup e o Dockerfile não aplicam migrations. Para mudanças futuras de sche
 
 Se o deploy falhar antes de ser promovido, confirme no painel qual versão continua ativa e investigue build, configuração, porta, startup, seed e conectividade. Com liveness no Render, o processo pode ser promovido mesmo com SQL indisponível. Use o smoke test de readiness para detectar essa condição.
 
-Se a versão nova já estiver ativa e causar regressão, selecione o deploy saudável em **Deploys → Rollback**, desde que o artefato esteja disponível e a versão anterior seja compatível com o schema atual. Confira a porta, o caminho de saúde e as configurações reutilizadas, em particular o destino SQL. O rollback pelo painel desabilita autodeploy. Reabilite-o quando a causa for corrigida e a branch estiver segura para publicação. Repita os smoke tests. Rollback de aplicação não reverte banco ou mídia. Se dados precisarem de recuperação, siga o [runbook de recuperação](DISASTER-RECOVERY.md). Este procedimento não registra execução de rollback em produção. [Rollback no Render](https://render.com/docs/rollbacks)
+Se a versão nova já estiver ativa e causar regressão, siga primeiro a seção de manutenção e rollback com criações suspensas. Depois selecione o deploy saudável em **Deploys → Rollback**, desde que o artefato esteja disponível e a versão anterior seja compatível com o schema atual. Confira a porta, o caminho de saúde e as configurações reutilizadas, em particular o destino SQL. O rollback pelo painel desabilita autodeploy. Reabilite-o quando a causa for corrigida e a branch estiver segura para publicação. Repita os smoke tests. Rollback de aplicação não reverte banco ou mídia. Se dados precisarem de recuperação, siga o [runbook de recuperação](DISASTER-RECOVERY.md). Este procedimento não registra execução de rollback em produção. [Rollback no Render](https://render.com/docs/rollbacks)
 
 <a id="concorrencia-nas-edicoes"></a>
 ## Concorrência nas edições
@@ -85,6 +85,95 @@ Uma falha de conexão durante a persistência pode acontecer após o commit. A A
 A API mantém a imagem anterior após qualquer substituição bem-sucedida. Bebidas legadas podem compartilhar a URL de um asset com `ImagePublicId` nulo. Consultar também a URL deixaria uma janela entre a leitura no SQL e a exclusão no provedor. A retenção pode aumentar temporariamente o uso de armazenamento. A compensação descrita acima continua limitada ao novo asset de uma operação comprovadamente perdedora.
 
 SQL e Cloudinary não compartilham transação. Compensações sem confirmação, coleta de órfãos e reconciliação ampla de mídia ficam para a Etapa 125. O AUD-02 permanece aberto até a integração do frontend, a publicação coordenada e a ativação obrigatória de `If-Match`.
+
+## Idempotência nas criações do catálogo
+
+As migrations `20261201185837_AddCatalogIdempotency` e `20261202171833_PreserveCatalogIdempotencyTombstones` criam e expandem a tabela de idempotência. Aplique ambas antes de publicar o binário. A segunda mantém a primeira intacta para suportar bancos onde ela já tenha sido aplicada. Para linhas anteriores, calcula a confirmação a partir da expiração menos 48 horas e extrai as referências quando o snapshot permite. A implantação deve evitar sobreposição com um binário de idempotência anterior que ainda exclua linhas ou desconheça a nova coluna obrigatória.
+
+| Rota administrativa | Sucesso | Configuração para exigir a chave |
+| --- | --- | --- |
+| `POST /api/bebidas` | `201`, corpo de bebida e `Location` | `Idempotency__RequireKey` |
+| `POST /api/categorias` | `200`, corpo de categoria | `Idempotency__RequireKey` |
+| `POST /api/bebidas/lote` | `201`, lista na ordem enviada | `Idempotency__RequireBatchKey` |
+
+Ambas as configurações começam em `false`. Com uma chave presente, a API exige um único UUID no formato D, diferente de `00000000-0000-0000-0000-000000000000`, sem espaços, e aplica a proteção integral. Sem chave, o modo compatível usa o fluxo legado, que pode duplicar uma criação após falha de comunicação, inclusive por replay automático de gravações da estratégia de retry do EF Core. Autenticação e autorização administrativas precedem qualquer replay. `If-Match` continua regido pela configuração de concorrência existente.
+
+Exemplo de chamada autenticada, com chave fictícia:
+
+```http
+POST /api/bebidas
+Authorization: Bearer <JWT_ADMIN>
+Content-Type: application/json
+Idempotency-Key: 9d319c88-be68-4744-a558-79dbedb5b215
+
+{"name":"Bebida fictícia","price":9.50,"quantity":1,"categoryId":1}
+```
+
+Durante a janela de 48 horas, o POST com a mesma chave e o mesmo conteúdo devolve status, JSON e, quando presente, `Location`, mesmo se o catálogo já tiver mudado. Depois de falha de comunicação, use a rota de recuperação abaixo. Na criação com chave, `Location` é um caminho relativo controlado pela API. Use o ID retornado no JSON para continuar o fluxo de criação seguida de upload. O upload tem contrato próprio e continua exigindo a versão da bebida quando `If-Match` está habilitado. CORS permite enviar `Idempotency-Key` nas origens já autorizadas e continua expondo `ETag`.
+
+Os novos erros têm `traceId` e tipo no formato `urn:codigo-dos-bares:problem:<tipo>`.
+
+| HTTP | Tipo | Ação do cliente |
+| --- | --- | --- |
+| 400 | `idempotency-key-required` | Em uma nova intenção, envie uma chave válida. Para uma tentativa anterior incerta com chave preservada, consulte a rota de recuperação. |
+| 400 | `idempotency-key-invalid` | Corrija o cabeçalho. Se já existe uma tentativa pendente, recupere a chave original. |
+| 409 | `idempotency-key-reused` | Preserve a tentativa original e reconcilie seu resultado antes de iniciar outra criação. |
+| 409 | `idempotency-in-progress` | Aguarde, preserve a chave e o conteúdo e consulte a rota separada de recuperação quando o backend compatível estiver disponível. |
+| 409 | `idempotency-key-expired` | Consulte a rota de recuperação. A chave continua consumida mesmo se o recurso tiver sido excluído. |
+| 503 | `idempotency-outcome-unknown` | Preserve a chave e o conteúdo, consulte a rota de recuperação e reconcilie manualmente se continuar inconclusivo. |
+| 413 | `idempotency-response-too-large` | A tentativa foi revertida. Reduza o conteúdo ou divida o lote em novas intenções explícitas. |
+
+Publique com as duas exigências desativadas, valide replay e recuperação de timeouts com o frontend e identifique os clientes do lote. Ative cada exigência quando os respectivos clientes estiverem preparados. Em caso de timeout ou resultado incerto, aguarde e preserve a chave e o conteúdo originais. Confirme que o backend compatível está disponível antes de consultar a rota separada de recuperação. Desative o reenvio automático do POST de criação. Se o resultado continuar inconclusivo, reconcilie manualmente antes de iniciar outra criação.
+
+A chave primária não clusterizada tem `UserId nvarchar(450)` com collation `Latin1_General_100_BIN2`, `Operation smallint` e `Key uniqueidentifier`. O tamanho máximo de 918 bytes ultrapassa o limite da chave clusterizada. O código rejeita IDs com espaço ASCII final, controles ou UTF-16 inválido. A restrição SQL exclui o espaço ASCII final para evitar a equivalência por preenchimento do SQL Server. O mesmo ID ordinal validado entra no hash que nomeia o bloqueio. As operações 1, 2 e 3 identificam bebida, categoria e lote.
+
+O hash v1 é SHA-256 dos DTOs já vinculados e validados pelo chamador. Para bebida, a ordem de escrita é nome, descrição, preço, quantidade e categoria. O preço é decimal canônico em cultura invariável, sem zeros de escala e sem arredondamento adicional. Descrição omitida e `null` são equivalentes após vinculação. String vazia continua distinta. O nome é preservado no cadastro individual de bebida e categoria. No lote, aplica-se o mesmo `Trim()` do serviço atual e preserva-se a ordem dos itens. Categoria usa apenas nome. Propriedades JSON fora do DTO, ordem de propriedades recebidas e espaços entre tokens JSON não afetam o hash. Mudanças semânticas futuras precisam de nova versão e política de compatibilidade durante a retenção.
+
+O contexto de escrita desativa replay e reconexão do SqlClient para este fluxo. O bloqueio exclusivo é transacional, com espera de dois segundos. A criação, a obtenção dos IDs e o snapshot são confirmados na mesma transação. O callback deve usar apenas o contexto recebido e não iniciar ou confirmar transações nem chamar serviços externos. Uma falha no commit aciona leitura independente no primário, limitada a cinco segundos. Sem confirmação, o resultado permanece incerto. A consulta posterior pela rota de recuperação readquire o lock da mesma chave.
+
+Snapshots JSON de sucesso são limitados a 128 KiB de armazenamento UTF-16 e o caminho local opcional a 512 caracteres. A validação local mediu 364.702 bytes UTF-16 para 25 itens com campos no limite, caracteres escapados e Unicode. O teto de 25 itens não garante que a resposta caiba, e a compatibilidade dos demais consumidores do lote ainda é desconhecida. O fluxo com chave limita a resposta serializada antes do commit. O fluxo sem chave preserva os limites legados. Se for necessário um máximo explícito de itens, valide os consumidores e mantenha o controle do tamanho serializado.
+
+O snapshot fica disponível por 48 horas em UTC. A expiração vale pelo relógio do servidor mesmo antes da compactação. Com conteúdo divergente, o POST devolve `idempotency-key-reused` mesmo após a expiração. A compactação elimina corpo, status HTTP original e Location numa atualização transacional. Identidade, operação, chave única, fingerprint, confirmação, expiração e referências ficam permanentemente na mesma linha, sem vínculo em cascata com o catálogo. Um ID individual cabe sempre. Para lote, os IDs inteiros ficam na ordem original em até 2.048 bytes de JSON ASCII. Quando a lista completa não cabe, a referência fica nula e a confirmação permanece.
+
+O ASP.NET Core executa a compactação após enviar uma resposta de nova criação confirmada, usando escopo próprio e cancelamento do desligamento do host. A compactação usa índice filtrado de snapshots ativos, até 32 candidatos, orçamento de cinco segundos e intervalo mínimo de 15 minutos por processo. O lock global impede duas compactações simultâneas. O lock por chave sem espera pula operações ativas. Sem tráfego ou com muitas expirações, snapshots podem ficar armazenados depois do prazo, mas ficam indisponíveis para replay. Uma falha pode adiar a compactação sem mudar a resposta de criação.
+
+Em SQL Server descartável, 10.000 tombstones com identidades de 36 caracteres, 90% de criações individuais e 10% de lotes com dez IDs reservaram 241 páginas de dados e 177 da chave primária. O índice filtrado de expiração reservou zero páginas para essa amostra composta só de tombstones. O total medido foi 3,27 MiB, cerca de 342 bytes por linha. Projeções lineares em MiB, excluindo snapshots ativos, log, backups e variações de ocupação das páginas:
+
+| Criações/dia | 1 ano | 5 anos | 10 anos |
+| ---: | ---: | ---: | ---: |
+| 10 | 1,19 | 5,96 | 11,92 |
+| 100 | 11,92 | 59,60 | 119,20 |
+| 1.000 | 119,20 | 595,98 | 1.191,95 |
+
+As páginas são reservadas para reutilização pelo SQL Server. Compactar libera espaço dentro da tabela para reutilização, sem garantir redução do arquivo do banco.
+
+### Recuperação de criações
+
+Envie `POST /api/bebidas/recuperacao`, `POST /api/categorias/recuperacao` ou `POST /api/bebidas/lote/recuperacao` com o JWT autorizado, a chave original no cabeçalho `Idempotency-Key` e o corpo original da criação. A chave é obrigatória nessas rotas mesmo no modo compatível. A operação vem da rota, a identidade vem do JWT e o servidor calcula o fingerprint do DTO da mesma forma que na criação. A recuperação consulta sob o mesmo lock por chave e não cria, reserva ou compacta registros. As respostas de recuperação têm `Cache-Control: no-store` após a validação estrutural.
+
+| HTTP | Significado e ação |
+| --- | --- |
+| 200, `state: "confirmed"` | Use o resultado histórico em `snapshot`, com `statusCode`, `location` e `body`. |
+| 200, `state: "confirmed-expired"` | A criação foi confirmada. `snapshot` é nulo; use as referências, se disponíveis, para consultar o catálogo atual. |
+| 400 | Corrija o corpo ou o cabeçalho e preserve a intenção original. |
+| 401 / 403 | Autentique novamente como a mesma conta autorizada. |
+| 409, `idempotency-in-progress` | Aguarde e consulte novamente com a mesma chave e corpo. |
+| 409, `idempotency-key-reused` | O conteúdo diverge. Recupere o corpo original antes de repetir a consulta. |
+| 503, `idempotency-outcome-unknown` | Ausência de registro ou leitura inconclusiva. Consulte novamente ou reconcilie manualmente. Não transforme ausência em nova criação. |
+
+Um recibo expirado pode ser `{"state":"confirmed-expired","confirmedAtUtc":"2026-12-01T12:00:00+00:00","expiresAtUtc":"2026-12-03T12:00:00+00:00","resourceIds":[42],"snapshot":null}`. Ambos os estados fornecem as datas UTC e `resourceIds`, que pode ser nulo para um lote sem todas as referências disponíveis. Um recibo histórico continua válido após exclusão do recurso. A recuperação nunca retorna dados de outra identidade ou operação. Depois de falha de comunicação sem prova de rollback, mantenha a intenção como inconclusiva até verificar o resultado. Criações legadas sem chave continuam fora dessa garantia.
+
+### Manutenção e rollback com criações suspensas
+
+1. Antes de trocar o binário, suspenda `POST /api/bebidas`, `POST /api/categorias` e `POST /api/bebidas/lote` em uma barreira que independa da versão em execução. Bloqueie novas escritas e confirme que clientes antigos e abas em cache também recebem a recusa. Se houver acesso direto à origem, a barreira precisa cobrir esse acesso.
+2. Drene requisições admitidas anteriormente e callbacks de compactação. Confira as criações em andamento antes de trocar de binário. Preserve tentativas inconclusivas para reconciliação.
+3. Uma barreira SQL possível é negar `INSERT` em `dbo.Bebidas` e `dbo.Categorias` à identidade restrita da aplicação. Guarde os grants e roles originais, aplique a barreira por uma identidade operacional separada e verifique o efeito com as permissões efetivas da aplicação. SQL Server descartável confirmou erro 229 nas duas tabelas com um usuário fictício restrito, mesmo com grants de INSERT. Logins proprietários ou privilegiados e escritas por procedimentos com cadeia de propriedade exigem verificação separada. Se a barreira não for comprovada, suspenda o backend para escritas ou use um binário de fallback que rejeite as três criações.
+4. Preserve a tabela de idempotência, os tombstones, RowVersion e o histórico das migrations. Faça rollback somente do binário. Mantenha criações suspensas enquanto houver versão sem a garantia de tombstone. Um binário anterior pode falhar ao interpretar o schema atual e não deve receber tráfego de criação.
+5. Confirme o SHA ativo, valide leituras e verifique que as três escritas continuam bloqueadas. Reabra somente após validar uma versão compatível, o replay e a recuperação. Restaure as permissões originais somente se a barreira SQL tiver sido usada.
+
+O rollback no Render pode reutilizar configurações e variáveis de ambiente do deploy-alvo. Antes da troca, identifique todos os destinos e principais SQL efetivos do candidato e do artefato de rollback. A conexão do artefato anterior pode apontar para outro banco ou usar outra identidade. Comprove o bloqueio das três rotas com as identidades efetivas e em todos os caminhos até a API, incluindo o acesso direto à origem. A barreira deve continuar efetiva durante a troca, independentemente do binário e da versão do frontend. Se a proteção não puder ser comprovada, mantenha as criações indisponíveis em todas as entradas da API. [Configurações associadas ao rollback no Render](https://render.com/docs/rollbacks#whats-rolled-back)
+
+A Etapa 123.5.4 concluiu o ensaio local com SQL Server descartável e identidade restrita. A barreira bloqueou as três criações no candidato e no binário `a4f8a3f`, inclusive para uma aba aberta antes da troca. O candidato voltou a recuperar uma tentativa pendente com a barreira ainda ativa. Em produção, o operador ainda precisa verificar destinos, principais, permissões efetivas e cobertura de todas as entradas. Drene requisições e callbacks antes da troca e preserve o schema expandido, o ledger, os tombstones, as colunas `RowVersion` e o histórico das migrations.
 
 ## Console de provisionamento
 

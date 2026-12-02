@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Concurrency;
 using crudEbancoDist8.Interface;
+using crudEbancoDist8.Idempotency;
 using Microsoft.Extensions.Options;
 
 namespace crudEbancoDist8.Controllers
@@ -24,11 +25,14 @@ namespace crudEbancoDist8.Controllers
     {
         private readonly IBebidasService _bebidasService;
         private readonly bool _requireIfMatch;
+        private readonly CatalogCreationHttp? _idempotency;
 
-        public BebidasController(IBebidasService bebidasService, IOptions<ConcurrencyOptions>? concurrency = null)
+        public BebidasController(IBebidasService bebidasService, IOptions<ConcurrencyOptions>? concurrency = null,
+            CatalogCreationHttp? idempotency = null)
         {
             _bebidasService = bebidasService;
             _requireIfMatch = concurrency?.Value.RequireIfMatch ?? false;
+            _idempotency = idempotency;
         }
 
         [AllowAnonymous]
@@ -136,6 +140,9 @@ namespace crudEbancoDist8.Controllers
         public async Task<ActionResult<ReadBebidaDto>> CreateBebida(
         [FromBody] CreateBebidaDto bebidaDto)
         {
+            if (_idempotency is not null && await _idempotency.DrinkAsync(this, bebidaDto) is { } keyed)
+                return keyed;
+
             var bebidaCriada = await _bebidasService.CreateAsync(bebidaDto);
 
             if (bebidaCriada is null)
@@ -152,13 +159,32 @@ namespace crudEbancoDist8.Controllers
         }
 
         [Authorize(Policy = AppPolicies.GerenciarBebidas)]
+        [HttpPost("recuperacao")]
+        public Task<ActionResult> RecoverBebida([FromServices] CatalogCreationHttp idempotency,
+            [FromBody] CreateBebidaDto dto) =>
+            idempotency.RecoverAsync(this, CatalogOperation.CreateDrink, () => CatalogFingerprint.Drink(dto));
+
+        [Authorize(Policy = AppPolicies.GerenciarBebidas)]
+        [HttpPost("lote/recuperacao")]
+        public async Task<ActionResult> RecoverBebidasInLote([FromServices] CatalogCreationHttp idempotency,
+            [FromBody] List<CreateBebidaDto> dtos)
+        {
+            if (dtos is null || dtos.Count == 0 || dtos.Any(dto => dto is null))
+                return BadRequest(new { message = "Lista de bebidas inválida" });
+            return await idempotency.RecoverAsync(this, CatalogOperation.CreateDrinkBatch, () => CatalogFingerprint.Batch(dtos));
+        }
+
+        [Authorize(Policy = AppPolicies.GerenciarBebidas)]
         [HttpPost("lote")]
         public async Task<IActionResult> CreateBebidasInLote([FromBody] List<CreateBebidaDto> dtos)
         {
-            if (dtos == null || !dtos.Any())
+            if (dtos == null || dtos.Count == 0 || dtos.Any(dto => dto is null))
             {
                 return BadRequest(new { message = "Lista de bebidas inválida" });
             }
+            if (_idempotency is not null && await _idempotency.BatchAsync(this, dtos) is { } keyed)
+                return keyed;
+
             var resultado = await _bebidasService.CreateBebidasInLote(dtos);
             if (resultado is null)
             {
