@@ -155,6 +155,69 @@ namespace crudEbancoDist8.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
+            modelBuilder.Entity("crudEbancoDist8.Idempotency.CatalogIdempotency", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
+                    b.Property<short>("Operation")
+                        .HasColumnType("smallint");
+
+                    b.Property<Guid>("Key")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("ConfirmedAtUtc")
+                        .HasColumnType("datetimeoffset(0)");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("datetimeoffset(0)");
+
+                    b.Property<byte>("HashVersion")
+                        .HasColumnType("tinyint");
+
+                    b.Property<string>("LocationPath")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<byte[]>("RequestHash")
+                        .IsRequired()
+                        .HasColumnType("binary(32)");
+
+                    b.Property<string>("ResourceIdsJson")
+                        .HasMaxLength(2048)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(2048)");
+
+                    b.Property<string>("ResponseBody")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<short?>("StatusCode")
+                        .HasColumnType("smallint");
+
+                    b.HasKey("UserId", "Operation", "Key")
+                        .HasName("PK_CatalogIdempotency");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("UserId", "Operation", "Key"), false);
+
+                    b.HasIndex("ExpiresAtUtc")
+                        .HasFilter("[StatusCode] IS NOT NULL");
+
+                    b.ToTable("CatalogIdempotency", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_CatalogIdempotency_ConfirmedUtc", "DATEPART(TZOFFSET, [ConfirmedAtUtc]) = 0");
+
+                            t.HasCheckConstraint("CK_CatalogIdempotency_ExpiryUtc", "DATEPART(TZOFFSET, [ExpiresAtUtc]) = 0");
+
+                            t.HasCheckConstraint("CK_CatalogIdempotency_Operation", "[Operation] IN (1, 2, 3)");
+
+                            t.HasCheckConstraint("CK_CatalogIdempotency_Response", "([StatusCode] IS NULL AND [ResponseBody] IS NULL AND [LocationPath] IS NULL) OR ([StatusCode] IS NOT NULL AND [StatusCode] BETWEEN 200 AND 299 AND [ResponseBody] IS NOT NULL AND DATALENGTH([ResponseBody]) BETWEEN 2 AND 131072)");
+
+                            t.HasCheckConstraint("CK_CatalogIdempotency_UserId", "DATALENGTH([UserId]) > 0 AND DATALENGTH([UserId]) = DATALENGTH(RTRIM([UserId]))");
+                        });
+                });
+
             modelBuilder.Entity("crudEbancoDist8.Models.Bebidas", b =>
                 {
                     b.Property<int>("Id")

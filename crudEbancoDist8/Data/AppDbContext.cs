@@ -1,6 +1,7 @@
 ﻿using crudEbancoDist8.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using crudEbancoDist8.Idempotency;
 
 namespace crudEbancoDist.Data
 {
@@ -16,10 +17,12 @@ namespace crudEbancoDist.Data
         public DbSet<Bebidas> Bebidas { get; set; } = null!;
 
         public DbSet<Categoria> Categorias { get; set; } = null!;
+        public DbSet<CatalogIdempotency> CatalogIdempotency => Set<CatalogIdempotency>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+            modelBuilder.ApplyConfiguration(new CatalogIdempotencyMapping());
 
             modelBuilder.Entity<Bebidas>().Property(b => b.RowVersion).IsRowVersion();
             modelBuilder.Entity<Categoria>().Property(c => c.RowVersion).IsRowVersion();

@@ -50,6 +50,8 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddControllers(options => options.Filters.Add<ProblemTraceFilter>());
+builder.Services.AddOptions<crudEbancoDist8.Idempotency.IdempotencyOptions>()
+    .BindConfiguration("Idempotency").ValidateOnStart();
 builder.Services.AddOptions<crudEbancoDist8.Concurrency.ConcurrencyOptions>()
     .BindConfiguration("Concurrency")
     .ValidateOnStart();

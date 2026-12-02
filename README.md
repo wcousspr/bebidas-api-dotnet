@@ -190,9 +190,17 @@ Endpoints protegidos podem exigir a role **Admin**. Uma conta recém-cadastrada 
 
 O [contrato administrativo de concorrência](docs/DEPLOYMENT.md#concorrencia-nas-edicoes) descreve os endpoints de edição, `ETag`, `If-Match` e a ativação gradual das precondições.
 
+O [contrato de idempotência](docs/DEPLOYMENT.md#idempotência-nas-criações-do-catálogo) descreve o envio de `Idempotency-Key` nas criações de bebidas, categorias e lotes, como recuperar respostas e como ativar a exigência da chave.
+
+Se o resultado for incerto ou a API responder `idempotency-in-progress`, aguarde e preserve a chave e o conteúdo originais. Confirme que o backend compatível está disponível e consulte a rota separada de recuperação da operação. Desative o reenvio automático do POST de criação. Se o resultado continuar inconclusivo, reconcilie manualmente antes de iniciar outra criação.
+
+Após 48 horas, consulte a [rota de recuperação](docs/DEPLOYMENT.md#recuperação-de-criações) da operação com a chave e o conteúdo originais. O snapshot expira, mas a chave de uma criação confirmada permanece consumida.
+
 A substituição de imagem preserva a versão anterior, inclusive quando registros legados compartilham a URL sem registrar o identificador do asset. A API ainda tenta compensar uploads comprovadamente perdedores. O armazenamento pode crescer até a Etapa 125, que tratará da reconciliação de mídia e da coleta de órfãos.
 
 Os fixtures SQLite exercitam o comportamento da aplicação e ignoram `RowVersion` em um contexto exclusivo de testes. SQLite não gera o `rowversion` nativo do SQL Server. Para validar as migrations e os conflitos reais das entidades de catálogo, execute também os testes de persistência em SQL Server Developer descartável no loopback. Eles usam `CDB_ADMIN_TEST_SQL` com catálogo inicial `master`, a mesma configuração dos testes do Console. Os bancos criados pelos testes são descartados junto com o container.
+
+A Etapa 123.5.4 aprovou **164 testes de backend** com a configuração completa e **52 testes de frontend**, totalizando **216 testes permanentes**. O CI atual não provisiona o fixture `CDB_ADMIN_TEST_SQL` exigido por 52 casos de backend. Um check verde não substitui a execução completa das suítes. A automação completa fica para a Etapa 126.
 
 Após restore e build Release, execute os testes unitários e de integração a partir da raiz:
 

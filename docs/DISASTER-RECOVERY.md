@@ -2,6 +2,12 @@
 
 Consulte também [operação e diagnóstico](OPERATIONS.md) e [publicação e rollback](DEPLOYMENT.md).
 
+### Continuidade da idempotência após PITR
+
+Uma restauração para um ponto no tempo pode perder registros de idempotência e tombstones gravados depois do ponto restaurado. A garantia de idempotência depende da continuidade do histórico persistido. Uma chave ausente na cópia restaurada deixa o resultado inconclusivo e não comprova que a criação original falhou.
+
+Mantenha suspensas as criações administrativas de bebidas, categorias e lotes em todas as entradas da API durante a reconciliação. Preserve a chave e o conteúdo das tentativas pendentes. Compare, quando disponíveis, o histórico da origem, o catálogo restaurado e as evidências posteriores ao ponto de restauração. Consulte a rota separada de recuperação quando o backend compatível estiver disponível. Reconcilie manualmente as tentativas ainda inconclusivas antes de autorizar a reabertura. A ausência da chave não autoriza reenviar o POST de criação.
+
 ## Evidências e metas
 
 O operador confirmou retenção **PITR de sete dias** no Azure SQL. A restauração foi feita para o banco temporário isolado `DistribuidoraDB-Restore-Test` em aproximadamente **15 minutos**. No SSMS foram confirmados cinco bebidas, três categorias, um usuário, roles `Admin` e `User`, um vínculo administrativo e nove migrations. Nenhuma bebida estava sem categoria e as referências de imagens foram preservadas. O banco temporário foi excluído após a validação. Esses números descrevem o ponto restaurado, não o volume atual.
