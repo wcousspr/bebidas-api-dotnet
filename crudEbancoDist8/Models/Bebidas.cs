@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace crudEbancoDist8.Models
 {
@@ -23,6 +23,6 @@ namespace crudEbancoDist8.Models
         public string? ImagePublicId { get; set; }
 
         [System.Text.Json.Serialization.JsonIgnore]
-        public byte[] RowVersion { get; private set; } = [];
+        public uint RowVersion { get; private set; }
     }
 }

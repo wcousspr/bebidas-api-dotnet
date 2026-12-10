@@ -1,6 +1,6 @@
 using crudEbancoDist.Data;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 
 namespace crudEbancoDist8.Data;
 
@@ -78,25 +78,13 @@ internal sealed class RoleInitializationService(
         var timedOut = false;
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
         {
-            if (cause is SqlException sql)
-            {
-                var retryable = false;
-                foreach (SqlError entry in sql.Errors)
-                {
-                    // A confirmed permanent failure wins even when another entry is transient.
-                    if (entry.Number is 207 or 208 or 229 or 916 or 18452 or 18456 or 40531)
-                        return false;
+            if (cause is PostgresException postgres)
+                return postgres.IsTransient || postgres is
+                    { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "RoleNameIndex" };
 
-                    retryable |= entry.Number is
-                        -2 or 2 or 53 or 64 or 233 or 10053 or 10054 or 10060 or 10061 or 11001 // Connectivity
-                        or 1205 or 2601 or 2627 // Deadlock or concurrent role creation
-                        or 40143 or 40197 or 40540 or 40613 // Azure SQL service failures
-                        or 10928 or 10929 or 40501 or 49918 or 49919 or 49920; // Azure SQL throttling
-                }
+            if (cause is NpgsqlException driver && driver.IsTransient)
+                return true;
 
-                // Unknown entries neither authorize a retry nor override a known transient entry.
-                return retryable;
-            }
             timedOut |= cause is TimeoutException;
         }
         return timedOut;

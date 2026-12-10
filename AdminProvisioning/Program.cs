@@ -86,7 +86,7 @@ internal static class CliProgram
         services.AddLogging(); // No providers: the CLI emits its own bounded audit result.
         services.AddAuthenticationCore(); // Required by SignInManager; the CLI has no HTTP pipeline.
         services.AddDbContext<AppDbContext>(options => options.EnableSensitiveDataLogging(false)
-            .UseSqlServer(connection, sql => sql.CommandTimeout(8)));
+            .UseNpgsql(connection, sql => sql.CommandTimeout(8)));
         services.AddProjectIdentity();
         services.AddScoped<AdminProvisioner>();
         await using var provider = services.BuildServiceProvider();

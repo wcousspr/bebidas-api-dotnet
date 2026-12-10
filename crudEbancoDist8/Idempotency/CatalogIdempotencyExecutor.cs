@@ -1,6 +1,6 @@
 using System.Text.Json;
 using crudEbancoDist.Data;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore;
 
 namespace crudEbancoDist8.Idempotency;
@@ -71,13 +71,13 @@ public sealed class CatalogIdempotencyExecutor(
         {
             await using var db = contexts.Create();
             await using var transaction = await db.Database.BeginTransactionAsync(budget.Token);
-            if (!await CatalogIdempotencySql.LockAsync(db, scope.LockName(), 2_000, budget.Token))
+            if (!await PostgresTransactionLock.AcquireAsync(db, scope.LockName(), 2_000, budget.Token))
                 return new(CatalogExecutionOutcome.InProgress);
 
             var stored = await scope.Query(db).AsNoTracking().SingleOrDefaultAsync(budget.Token);
             return stored is null ? new(CatalogExecutionOutcome.OutcomeUnknown) : Classify(stored, fingerprint);
         }
-        catch (Exception error) when (error is SqlException or TimeoutException or CatalogLockFailure ||
+        catch (Exception error) when (error is NpgsqlException or TimeoutException ||
                                       error is OperationCanceledException && !token.IsCancellationRequested)
         {
             logger.LogWarning("Catalog recovery unavailable. Operation: {Operation}. Error type: {ErrorType}.",
@@ -91,7 +91,7 @@ public sealed class CatalogIdempotencyExecutor(
     {
         await using var db = contexts.Create();
         await using var transaction = await db.Database.BeginTransactionAsync(token);
-        if (!await CatalogIdempotencySql.LockAsync(db, scope.LockName(), 2_000, token))
+        if (!await PostgresTransactionLock.AcquireAsync(db, scope.LockName(), 2_000, token))
             return new(CatalogExecutionOutcome.InProgress);
 
         var existing = await scope.Query(db).AsNoTracking().SingleOrDefaultAsync(token);

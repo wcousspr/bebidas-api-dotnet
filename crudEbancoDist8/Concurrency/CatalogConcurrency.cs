@@ -10,25 +10,25 @@ public sealed class ConcurrencyOptions
     public bool RequireIfMatch { get; set; }
 }
 
-public sealed record EditSnapshot<T>(T Data, byte[] RowVersion);
+public sealed record EditSnapshot<T>(T Data, uint RowVersion);
 
 public sealed class EditPrecondition
 {
-    internal EditPrecondition(string tag, byte[] version)
+    internal EditPrecondition(string tag)
     {
         Tag = tag;
-        Version = version;
+
     }
 
     internal string Tag { get; }
-    internal byte[] Version { get; }
+
 }
 
 internal sealed class StaleEditException : Exception;
 
 internal static class CatalogConcurrency
 {
-    private const string Format = "v1";
+    private const string Format = "v2";
     private static readonly JsonSerializerOptions EditJson = new(JsonSerializerDefaults.Web);
 
     public static FileContentResult EditResponse<T>(ControllerBase controller, EditSnapshot<T> snapshot)
@@ -58,13 +58,13 @@ internal static class CatalogConcurrency
     }
 
     public static void Verify<TEntity, T>(EditPrecondition expected,
-        PropertyEntry<TEntity, byte[]> rowVersion, T representation) where TEntity : class
+        PropertyEntry<TEntity, uint> rowVersion, T representation) where TEntity : class
     {
         var actual = CreateTag(rowVersion.CurrentValue!, JsonSerializer.SerializeToUtf8Bytes(representation, EditJson));
         if (!string.Equals(expected.Tag, actual, StringComparison.Ordinal))
             throw new StaleEditException();
 
-        rowVersion.OriginalValue = expected.Version;
+        rowVersion.OriginalValue = rowVersion.CurrentValue;
     }
 
     public static ObjectResult Stale(ControllerBase controller) =>
@@ -77,8 +77,12 @@ internal static class CatalogConcurrency
         return controller.Problem(statusCode: status, type: $"urn:codigo-dos-bares:problem:{code}", title: title);
     }
 
-    private static string CreateTag(byte[] version, byte[] representation) =>
-        $"\"{Format}.{Convert.ToBase64String(version)}.{Convert.ToBase64String(SHA256.HashData(representation))}\"";
+    private static string CreateTag(uint version, byte[] representation)
+    {
+        Span<byte> encoded = stackalloc byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(encoded, version);
+        return $"\"{Format}.{Convert.ToBase64String(encoded)}.{Convert.ToBase64String(SHA256.HashData(representation))}\"";
+    }
 
     private static EditPrecondition? Parse(string? value)
     {
@@ -89,9 +93,9 @@ internal static class CatalogConcurrency
         var parts = tag[1..^1].Split('.');
         if (parts.Length != 3 || parts[0].Length < 2 || parts[0][0] != 'v' ||
             !parts[0][1..].All(char.IsAsciiDigit) ||
-            !TryDecode(parts[1], 8, out var version) || !TryDecode(parts[2], 32, out _))
+            !TryDecode(parts[1], 8, out _) || !TryDecode(parts[2], 32, out _))
             return null;
-        return new EditPrecondition(tag, version);
+        return new EditPrecondition(tag);
     }
 
     private static bool TryDecode(string value, int size, out byte[] decoded)

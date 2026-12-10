@@ -16,27 +16,26 @@ internal sealed class CatalogIdempotencyMapping : IEntityTypeConfiguration<Catal
         builder.ToTable("CatalogIdempotency", table =>
         {
             table.HasCheckConstraint("CK_CatalogIdempotency_UserId",
-                "DATALENGTH([UserId]) > 0 AND DATALENGTH([UserId]) = DATALENGTH(RTRIM([UserId]))");
-            table.HasCheckConstraint("CK_CatalogIdempotency_Operation", "[Operation] IN (1, 2, 3)");
+                "length(\"UserId\") > 0 AND \"UserId\" = rtrim(\"UserId\")");
+            table.HasCheckConstraint("CK_CatalogIdempotency_Hash", "octet_length(\"RequestHash\") = 32");
+            table.HasCheckConstraint("CK_CatalogIdempotency_Operation", "\"Operation\" IN (1, 2, 3)");
             table.HasCheckConstraint("CK_CatalogIdempotency_Response",
-                "([StatusCode] IS NULL AND [ResponseBody] IS NULL AND [LocationPath] IS NULL) OR " +
-                "([StatusCode] IS NOT NULL AND [StatusCode] BETWEEN 200 AND 299 AND [ResponseBody] IS NOT NULL AND DATALENGTH([ResponseBody]) BETWEEN 2 AND 131072)");
-            table.HasCheckConstraint("CK_CatalogIdempotency_ExpiryUtc", "DATEPART(TZOFFSET, [ExpiresAtUtc]) = 0");
-            table.HasCheckConstraint("CK_CatalogIdempotency_ConfirmedUtc", "DATEPART(TZOFFSET, [ConfirmedAtUtc]) = 0");
+                "(\"StatusCode\" IS NULL AND \"ResponseBody\" IS NULL AND \"LocationPath\" IS NULL) OR " +
+                "(\"StatusCode\" IS NOT NULL AND \"StatusCode\" BETWEEN 200 AND 299 AND \"ResponseBody\" IS NOT NULL AND octet_length(\"ResponseBody\") BETWEEN 1 AND 196608)");
         });
         builder.HasKey(record => new { record.UserId, record.Operation, record.Key })
-            .HasName(KeyName).IsClustered(false);
-        builder.Property(record => record.UserId).HasMaxLength(UserIdLength).UseCollation("Latin1_General_100_BIN2");
+            .HasName(KeyName);
+        builder.Property(record => record.UserId).HasMaxLength(UserIdLength).UseCollation("C");
         builder.Property(record => record.Operation).HasColumnType("smallint");
-        builder.Property(record => record.Key).HasColumnType("uniqueidentifier").ValueGeneratedNever();
-        builder.Property(record => record.RequestHash).HasColumnType("binary(32)");
-        builder.Property(record => record.HashVersion).HasColumnType("tinyint");
+        builder.Property(record => record.Key).HasColumnType("uuid").ValueGeneratedNever();
+        builder.Property(record => record.RequestHash).HasColumnType("bytea");
+        builder.Property(record => record.HashVersion).HasColumnType("smallint");
         builder.Property(record => record.StatusCode).HasColumnType("smallint");
-        builder.Property(record => record.ResponseBody).HasColumnType("nvarchar(max)");
+        builder.Property(record => record.ResponseBody).HasColumnType("text");
         builder.Property(record => record.LocationPath).HasMaxLength(LocationLength);
         builder.Property(record => record.ResourceIdsJson).HasMaxLength(ResourceIdsBytes).IsUnicode(false);
-        builder.Property(record => record.ConfirmedAtUtc).HasColumnType("datetimeoffset(0)");
-        builder.Property(record => record.ExpiresAtUtc).HasColumnType("datetimeoffset(0)");
-        builder.HasIndex(record => record.ExpiresAtUtc).HasFilter("[StatusCode] IS NOT NULL");
+        builder.Property(record => record.ConfirmedAtUtc).HasColumnType("timestamp with time zone");
+        builder.Property(record => record.ExpiresAtUtc).HasColumnType("timestamp with time zone");
+        builder.HasIndex(record => record.ExpiresAtUtc).HasFilter("\"StatusCode\" IS NOT NULL");
     }
 }

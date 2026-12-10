@@ -81,7 +81,7 @@ public class OperationalHealthTests(ApiFactory factory) : IClassFixture<ApiFacto
     {
         using var host = factory.WithWebHostBuilder(builder => builder.UseSetting(
             "ConnectionStrings:DefaultConnection",
-            "Server=tcp:127.0.0.1,1;Database=LocalProbe;Integrated Security=True"));
+            "Host=127.0.0.1;Port=1;Database=local_probe"));
         using var client = CreateClient(host);
         client.Timeout = TimeSpan.FromSeconds(8);
         await AssertHealth(client, "ready", HttpStatusCode.ServiceUnavailable, "unavailable");

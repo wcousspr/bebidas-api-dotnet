@@ -9,7 +9,7 @@ Consulte também [publicação e rollback](DEPLOYMENT.md), [backup e recuperaç�
 | --- | --- |
 | Frontend, Render Static Site | Exibe catálogo, categorias e imagens e consome a API. Tem publicação própria. |
 | Backend, Render Web Service | Executa a API ASP.NET Core .NET 10 em Docker. Usa EF Core 10, ASP.NET Core Identity, JWT e autorização por roles. O Dockerfile configura HTTP interno na porta 8080 e executa como usuário não root. |
-| Azure SQL Database | Persiste catálogo, categorias, contas, vínculos de roles, referências de imagens e histórico de migrations. |
+| PostgreSQL no Supabase | Destino do catálogo, categorias, contas, vínculos de roles, referências de imagens e histórico de migrations. O Azure SQL é a origem até o corte autorizado. |
 | Cloudinary | Armazena e entrega imagens. O SQL guarda `ImageUrl` e `ImagePublicId`, sem os arquivos em si. |
 | GitHub Actions | Restaura e audita dependências, compila e executa testes. A publicação do serviço é responsabilidade do Render. |
 
@@ -33,7 +33,7 @@ O Console administrativo tem configuração separada, descrita no [README](../RE
 | `GET /health/live` | O processo atende HTTP, independente de seed, SQL e Cloudinary. | `200 ok`. Se o processo não responder, o cliente verá falha de conexão ou resposta do proxy. |
 | `GET /health/ready` | Roles inicializadas e conectividade SQL com `SELECT 1`. | `200 ok` ou `503 unavailable`. |
 
-As respostas são texto simples, sem cache ou detalhes internos. As rotas não redirecionam o HTTP interno para HTTPS. A sondagem SQL tem orçamento cooperativo de três segundos, incluindo a abertura, sem retentativas do EF Core e com a reconexão automática do SqlClient desativada. Ela não confirma as migrations aplicadas nem a saúde da entrega de imagens.
+As respostas são texto simples, sem cache ou detalhes internos. As rotas não redirecionam o HTTP interno para HTTPS. A sondagem PostgreSQL tem orçamento cooperativo de três segundos, incluindo a abertura, e usa uma conexão Npgsql sem retentativas do EF Core. Ela não confirma as migrations aplicadas nem a saúde da entrega de imagens.
 
 O processo abre a porta sem esperar pelo seed. Um worker confirma ou cria as roles `Admin` e `User` com um escopo por tentativa e timeout cooperativo de 10 segundos. As tentativas são sequenciais. Falhas transitórias usam intervalos de 5, 10, 20 e até 30 segundos. O worker considera os códigos SQL na cadeia de exceções e prioriza falhas permanentes conhecidas de credenciais, permissão ou schema. Se parar por erro permanente, corrija a causa antes de reiniciar. Enquanto o seed está pendente, cadastro, login e promoção autorizada podem retornar `503`. A proteção roda após a autorização.
 
@@ -51,7 +51,7 @@ No ambiente `Production`, a API emite JSON no console. Busque por horário UTC, 
 | `409` | Leia a resposta da operação. Exemplos incluem cadastro em conflito e exclusão de categoria ainda vinculada a bebidas. Resolva a condição antes de repetir. |
 | `429` | O login usa uma janela fixa de 30 requisições por minuto por instância, compartilhada e sem fila. Aguarde a janela seguinte e evite rajadas. |
 | `500` | Correlacione o `traceId` com os logs do Render. Separe SQL, configuração e operação de imagem. Antes de repetir uma escrita, verifique se houve efeito parcial ou commit. |
-| `503` | Compare as duas sondagens. Se liveness estiver saudável, confira readiness, eventos do seed e estado do Azure SQL. Se ambas falharem, confira a instância, a porta, a inicialização e os eventos do Render. |
+| `503` | Compare as duas sondagens. Se liveness estiver saudável, confira readiness, eventos do seed, estado do banco ativo e conexão do pooler. Se ambas falharem, confira a instância, a porta, a inicialização e os eventos do Render. |
 
 O Identity bloqueia a conta após cinco falhas por 15 minutos quando o lockout está habilitado. Não compartilhe tokens, corpos, cabeçalhos de autenticação ou caminhos que contenham identificadores de usuários. Envie o horário UTC, a rota e o `traceId` ao responsável.
 

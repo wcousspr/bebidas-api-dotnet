@@ -1,4 +1,6 @@
 using crudEbancoDist.Data;
+using crudEbancoDist8.Idempotency;
+using Npgsql;
 using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Models;
 using Microsoft.AspNetCore.Identity;
@@ -35,7 +37,7 @@ internal sealed class AdminProvisioner(
         // Discard preflight tracking. All writes use freshly verified state inside one SQL transaction.
         db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(token);
-        if (!await AcquireProvisioningLockAsync(transaction, token))
+        if (!await PostgresTransactionLock.AcquireAsync(db, "CodigoDosBares.FirstAdmin.v1", 10_000, token))
             return Outcome.LockUnavailable;
         if (!await MatchesConnectedTargetAsync(target, token))
             return Outcome.InvalidTarget;
@@ -85,28 +87,10 @@ internal sealed class AdminProvisioner(
         await using var command = db.Database.GetDbConnection().CreateCommand();
         command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
         command.CommandTimeout = 5;
-        command.CommandText = """
-            SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')), DB_NAME(),
-                CONVERT(int, SERVERPROPERTY('EngineEdition'));
-            """;
+        command.CommandText = "SELECT current_database(), session_user";
+        var connection = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString());
         await using var reader = await command.ExecuteReaderAsync(token);
-        return await reader.ReadAsync(token) && !reader.IsDBNull(0) && !reader.IsDBNull(1) && !reader.IsDBNull(2) &&
-            (target.Production ? reader.GetInt32(2) == 5 : reader.GetInt32(2) is 2 or 3 or 4) &&
-            target.MatchesDatabase(reader.GetString(0), reader.GetString(1));
-    }
-
-    private async Task<bool> AcquireProvisioningLockAsync(IDbContextTransaction transaction, CancellationToken token)
-    {
-        await using var command = db.Database.GetDbConnection().CreateCommand();
-        command.Transaction = transaction.GetDbTransaction();
-        command.CommandTimeout = 12;
-        command.CommandText = """
-            DECLARE @result int;
-            EXEC @result = sys.sp_getapplock @Resource = N'CodigoDosBares.FirstAdmin.v1',
-                @LockMode = N'Exclusive', @LockOwner = N'Transaction',
-                @LockTimeout = 10000, @DbPrincipal = N'public';
-            SELECT @result;
-            """;
-        return await command.ExecuteScalarAsync(token) is int result && result >= 0;
+        return await reader.ReadAsync(token) && target.MatchesHost(connection.Host) && connection.Username is not null &&
+            target.MatchesDatabase(reader.GetString(0), reader.GetString(1), connection.Username);
     }
 }

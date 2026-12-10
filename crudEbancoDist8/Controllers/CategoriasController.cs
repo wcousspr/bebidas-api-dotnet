@@ -1,4 +1,4 @@
-﻿using crudEbancoDist.Data;
+using crudEbancoDist.Data;
 using crudEbancoDist8.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -8,7 +8,7 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Concurrency;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.Extensions.Options;
 using crudEbancoDist8.Idempotency;
 using crudEbancoDist8.Services;
@@ -156,9 +156,7 @@ namespace crudEbancoDist8.Controllers
             {
                 return CatalogConcurrency.Stale(this);
             }
-            catch (DbUpdateException error) when (error.InnerException is SqlException sql &&
-                sql.Errors.Cast<SqlError>().Any(e => e.Number == 547 &&
-                    e.Message.Contains("FK_Bebidas_Categorias_CategoryId", StringComparison.Ordinal)))
+            catch (DbUpdateException error) when (error.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation, ConstraintName: "FK_Bebidas_Categorias_CategoryId" })
             {
                 return CategoryInUse();
             }

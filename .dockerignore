@@ -8,3 +8,5 @@
 **/appsettings.Local.json
 **/*.pfx
 **/*.user
+archive/
+etapa-*.sql

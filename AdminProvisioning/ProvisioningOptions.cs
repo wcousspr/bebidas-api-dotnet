@@ -1,12 +1,12 @@
 using System.Text.RegularExpressions;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 
 namespace AdminProvisioning;
 
 internal sealed record ProvisioningOptions(string Environment, string Server, string Database, string UserId,
     bool DryRun, bool AllowProduction)
 {
-    internal const string ConnectionVariable = "CDB_ADMIN_SQL_CONNECTION";
+    internal const string ConnectionVariable = "CDB_ADMIN_POSTGRES_CONNECTION";
     internal const string EnvironmentVariable = "CDB_ADMIN_ENVIRONMENT";
     internal bool Production => Environment == "Production";
 
@@ -47,42 +47,37 @@ internal sealed record ProvisioningOptions(string Environment, string Server, st
         if (configuredEnvironment != Environment || string.IsNullOrWhiteSpace(connectionString))
             return null;
 
-        var sql = new SqlConnectionStringBuilder(connectionString);
-        if (!string.Equals(sql.InitialCatalog, Database, StringComparison.Ordinal) ||
-            !string.IsNullOrEmpty(sql.AttachDBFilename) || !string.IsNullOrEmpty(sql.FailoverPartner))
+        var pg = new NpgsqlConnectionStringBuilder(connectionString);
+        if (!string.Equals(pg.Database, Database, StringComparison.Ordinal) || pg.Host is null ||
+            pg.NoResetOnClose || pg.Multiplexing || !string.IsNullOrEmpty(pg.Options))
             return null;
 
         if (Production)
         {
-            var expected = Server.EndsWith(".database.windows.net", StringComparison.OrdinalIgnoreCase)
-                ? Server : Server + ".database.windows.net";
-            if (!AllowProduction || !Regex.IsMatch(expected, @"\A[a-zA-Z0-9-]+\.database\.windows\.net\z") ||
-                !(string.Equals(sql.DataSource, $"tcp:{expected},1433", StringComparison.OrdinalIgnoreCase) ||
-                  string.Equals(sql.DataSource, expected, StringComparison.OrdinalIgnoreCase)) ||
-                sql.TrustServerCertificate || sql.Encrypt == SqlConnectionEncryptOption.Optional ||
-                !string.IsNullOrEmpty(sql.HostNameInCertificate) || !string.IsNullOrEmpty(sql.ServerCertificate))
+            // The project ref is carried by the pooler's routing username; its host may be shared.
+            if (!AllowProduction || !Regex.IsMatch(Server, @"\A[a-z0-9]{20}\z") ||
+                !Regex.IsMatch(pg.Host, @"\A[a-zA-Z0-9-]+\.pooler\.supabase\.com\z") ||
+                pg.Port != 5432 || pg.SslMode != SslMode.VerifyFull ||
+                !Regex.IsMatch(pg.Username ?? "", $@"\A[a-zA-Z_][a-zA-Z0-9_]*\.{Server}\z"))
                 return null;
         }
-        else if (!Regex.IsMatch(sql.DataSource, @"\Atcp:127\.0\.0\.1,[0-9]{1,5}\z",
-                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        else if (Server != "127.0.0.1" || pg.Host != Server)
             return null;
 
-        sql.ConnectRetryCount = 0;
-        sql.ConnectTimeout = 5;
-        sql.Enlist = false;
-        sql.PersistSecurityInfo = false;
-        return sql.ConnectionString;
+        pg.Timeout = 5;
+        pg.Enlist = false;
+        pg.PersistSecurityInfo = false;
+
+        return pg.ConnectionString;
     }
 
-    internal bool MatchesDatabase(string server, string database)
-    {
-        const string azureSuffix = ".database.windows.net";
-        string Normalize(string name) => Production && name.EndsWith(azureSuffix, StringComparison.OrdinalIgnoreCase)
-            ? name[..^azureSuffix.Length] : name;
-        return string.Equals(Normalize(Server), Normalize(server), StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(Database, database, StringComparison.Ordinal);
-    }
+    internal bool MatchesDatabase(string database, string sessionUser, string configuredUser) =>
+        string.Equals(Database, database, StringComparison.Ordinal) &&
+        (Production ? sessionUser + "." + Server == configuredUser : sessionUser == configuredUser);
 
+    internal bool MatchesHost(string? host) => Production
+        ? host is not null && Regex.IsMatch(host, @"\A[a-zA-Z0-9-]+\.pooler\.supabase\.com\z")
+        : host == "127.0.0.1" && host == Server;
     internal string Challenge => $"CONFIRM {Environment} {Server}/{Database} {UserId}";
 
     internal static bool IsIdentifier(string? value) => value is not null &&

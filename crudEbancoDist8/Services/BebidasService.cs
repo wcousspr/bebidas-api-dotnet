@@ -304,8 +304,13 @@ public class BebidasService : IBebidasService
         {
             var nameFilter = filtros.Name.Trim();
 
-            query = query.Where(b =>
-                b.Name.Contains(nameFilter));
+            if (_context.Database.IsNpgsql())
+            {
+                var escaped = nameFilter.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+                query = query.Where(b => EF.Functions.ILike(b.Name, "%" + escaped + "%", "\\"));
+            }
+            else
+                query = query.Where(b => b.Name.Contains(nameFilter));
         }
 
         if (filtros.CategoryId.HasValue)

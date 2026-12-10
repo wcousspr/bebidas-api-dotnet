@@ -1,4 +1,4 @@
-﻿using crudEbancoDist8.Models;
+using crudEbancoDist8.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using crudEbancoDist8.Idempotency;
@@ -22,6 +22,8 @@ namespace crudEbancoDist.Data
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+            if (Database.IsNpgsql())
+                modelBuilder.HasDefaultSchema("catalog");
             modelBuilder.ApplyConfiguration(new CatalogIdempotencyMapping());
 
             modelBuilder.Entity<Bebidas>().Property(b => b.RowVersion).IsRowVersion();

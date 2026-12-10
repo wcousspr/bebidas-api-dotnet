@@ -1,4 +1,4 @@
-﻿using crudEbancoDist8.Interfaces;
+using crudEbancoDist8.Interfaces;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -25,7 +25,7 @@ namespace crudEbancoDist8.IntegrationTests
 
             builder.UseSetting(
                 "ConnectionStrings:DefaultConnection",
-                "Server=localhost;Database=BancoNaoUtilizado;Integrated Security=True");
+                "Host=127.0.0.1;Port=1;Database=unused");
 
             builder.ConfigureTestServices(services =>
             {
