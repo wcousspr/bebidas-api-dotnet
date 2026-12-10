@@ -34,7 +34,7 @@ public sealed class CatalogIdempotencyCleanup(
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
         await using var db = contexts.Create();
         await using var transaction = await db.Database.BeginTransactionAsync(budget.Token);
-        if (!await CatalogIdempotencySql.LockAsync(db, "cdb:catalog-idempotency-cleanup", 0, budget.Token))
+        if (!await PostgresTransactionLock.AcquireAsync(db, "cdb:catalog-idempotency-cleanup", 0, budget.Token))
             return 0;
 
         var expired = await db.CatalogIdempotency.AsNoTracking().Where(row => row.StatusCode != null && row.ExpiresAtUtc <= now)
@@ -44,7 +44,7 @@ public sealed class CatalogIdempotencyCleanup(
         var compacted = 0;
         foreach (var key in expired)
         {
-            if (await CatalogIdempotencySql.LockAsync(db, key.LockName(), 0, budget.Token))
+            if (await PostgresTransactionLock.AcquireAsync(db, key.LockName(), 0, budget.Token))
                 compacted += await key.Query(db).Where(row => row.StatusCode != null && row.ExpiresAtUtc <= now)
                     .ExecuteUpdateAsync(update => update.SetProperty(row => row.StatusCode, (short?)null)
                         .SetProperty(row => row.ResponseBody, (string?)null)

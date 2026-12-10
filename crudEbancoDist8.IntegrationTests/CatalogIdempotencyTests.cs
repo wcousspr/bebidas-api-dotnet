@@ -21,27 +21,21 @@ public sealed class CatalogIdempotencyTests(Xunit.Abstractions.ITestOutputHelper
     {
         await using var db = await RowVersionPersistenceTests.OpenFixtureAsync();
         await db.Database.ExecuteSqlRawAsync("""
-            WITH Numbers AS (
-                SELECT TOP (10000) CONVERT(int, ROW_NUMBER() OVER (ORDER BY (SELECT NULL))) AS n
-                FROM sys.all_objects CROSS JOIN sys.all_objects AS others
-            )
-            INSERT dbo.CatalogIdempotency
-                (UserId, Operation, [Key], RequestHash, HashVersion, ConfirmedAtUtc, ExpiresAtUtc, ResourceIdsJson)
-            SELECT CONVERT(nvarchar(36), NEWID()), CASE WHEN n % 10 = 0 THEN 3 ELSE 1 + n % 2 END,
-                NEWID(), CONVERT(binary(32), n), 1, '2026-12-01T12:00:00+00:00', '2026-12-03T12:00:00+00:00',
-                CASE WHEN n % 10 = 0
-                    THEN '[100000,100001,100002,100003,100004,100005,100006,100007,100008,100009]'
-                    ELSE CONCAT('[', 100000 + n, ']') END
-            FROM Numbers;
+            INSERT INTO catalog."CatalogIdempotency"
+                ("UserId", "Operation", "Key", "RequestHash", "HashVersion", "ConfirmedAtUtc", "ExpiresAtUtc", "ResourceIdsJson")
+            SELECT gen_random_uuid()::text, CASE WHEN n % 10 = 0 THEN 3 ELSE 1 + n % 2 END,
+                gen_random_uuid(), decode(lpad(to_hex(n),64,'0'),'hex'), 1,
+                '2026-12-01T12:00:00+00:00', '2026-12-03T12:00:00+00:00',
+                CASE WHEN n % 10 = 0 THEN '[100000,100001,100002,100003,100004,100005,100006,100007,100008,100009]'
+                    ELSE '[' || (100000 + n)::text || ']' END
+            FROM generate_series(1, 10000) AS n;
             """);
         Assert.Equal(10000, await db.CatalogIdempotency.CountAsync());
-        var pages = await db.Database.SqlQueryRaw<long>("""
-            SELECT SUM(reserved_page_count) AS [Value]
-            FROM sys.dm_db_partition_stats WHERE object_id = OBJECT_ID(N'dbo.CatalogIdempotency')
-            GROUP BY index_id ORDER BY index_id
-            """).ToListAsync();
-        Assert.Equal(3, pages.Count);
-        output.WriteLine($"Tombstone reserved pages (heap, PK, expiry index): {string.Join(", ", pages)}.");
+        var bytes = await db.Database.SqlQueryRaw<long>("""
+            SELECT pg_total_relation_size('catalog."CatalogIdempotency"') AS "Value"
+            """).SingleAsync();
+        Assert.True(bytes > 0);
+        output.WriteLine($"Tombstones including indexes: {bytes} bytes.");
     }
 
     [Fact]
@@ -66,8 +60,7 @@ public sealed class CatalogIdempotencyTests(Xunit.Abstractions.ITestOutputHelper
     [RowVersionPersistenceTests.SqlFact]
     public async Task MigrationIsAdditiveAndReplayIsIsolatedByExactUserAndOperation()
     {
-        await using var db = await RowVersionPersistenceTests.OpenFixtureAsync("CdbIdempotencyMigration_",
-            "20261130012932_AddOptimisticConcurrencyRowVersions");
+        await using var db = await RowVersionPersistenceTests.OpenFixtureAsync("cdb_idempotency_");
         db.Categorias.Add(new Categoria { Name = "Legacy" });
         await db.SaveChangesAsync();
         await db.Database.MigrateAsync();
@@ -260,24 +253,21 @@ public sealed class CatalogIdempotencyTests(Xunit.Abstractions.ITestOutputHelper
     }
 
     [RowVersionPersistenceTests.SqlFact]
-    public async Task ComplementaryMigrationBackfillsOrderedReferencesAndOriginalConfirmation()
+    public async Task ImportedReceiptsPreserveReferencesAndOriginalConfirmation()
     {
-        await using var db = await RowVersionPersistenceTests.OpenFixtureAsync("CdbIdempotencyBackfill_",
-            "20261201185837_AddCatalogIdempotency");
-        var single = """{"id":91}""";
-        var batch = """[{"id":42},{"id":7}]""";
+        await using var db = await RowVersionPersistenceTests.OpenFixtureAsync();
+        var confirmed = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+        var existing = Record(Guid.NewGuid(), confirmed.AddHours(48), """{"id":91}""");
         await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT dbo.CatalogIdempotency (UserId, Operation, [Key], RequestHash, HashVersion, StatusCode, ResponseBody, ExpiresAtUtc)
-            VALUES (N'fixture', 1, NEWID(), CONVERT(binary(32), 1), 1, 201, {single}, '2026-12-03T12:00:00+00:00'),
-                   (N'fixture', 3, NEWID(), CONVERT(binary(32), 1), 1, 201, {batch}, '2026-12-03T12:00:00+00:00');
+            INSERT INTO catalog."CatalogIdempotency"
+                ("UserId", "Operation", "Key", "RequestHash", "HashVersion", "ConfirmedAtUtc", "ExpiresAtUtc", "ResourceIdsJson")
+            VALUES ({existing.UserId}, 2, {existing.Key}, {existing.RequestHash}, 1, {confirmed}, {existing.ExpiresAtUtc}, '[91]');
             """);
-        await db.Database.MigrateAsync();
-        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
-        var records = await db.CatalogIdempotency.OrderBy(row => row.Operation).AsNoTracking().ToListAsync();
-        Assert.Equal(new[] { "[91]", "[42,7]" }, records.Select(row => row.ResourceIdsJson));
-        Assert.All(records, row => Assert.Equal(row.ExpiresAtUtc.AddHours(-48), row.ConfirmedAtUtc));
+        var expired = await Setup(db).Executor.RecoverAsync(User, existing.Key, Hash, CancellationToken.None);
+        Assert.Equal(CatalogExecutionOutcome.Expired, expired.Outcome);
+        Assert.Equal(confirmed, expired.Confirmation!.ConfirmedAtUtc);
+        Assert.Equal(new[] { 91 }, expired.Confirmation.ResourceIds);
     }
-
     [RowVersionPersistenceTests.SqlFact]
     public async Task LargeBatchRemainsConfirmedAfterCompactionWithoutPartialReferences()
     {
@@ -327,12 +317,7 @@ public sealed class CatalogIdempotencyTests(Xunit.Abstractions.ITestOutputHelper
         {
             var resource = "cdb:catalog-idempotency:" + Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"2:{key:N}:{User}")));
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                DECLARE @result int;
-                EXEC @result = sys.sp_getapplock @Resource = {resource}, @LockMode = N'Exclusive',
-                    @LockOwner = N'Transaction', @LockTimeout = 0, @DbPrincipal = N'public';
-                IF @result < 0 THROW 51000, 'Fixture failed to acquire lock', 1;
-                """);
+            Assert.True(await PostgresTransactionLock.AcquireAsync(db, resource, 0, CancellationToken.None));
             Assert.Equal(0, await setup.Cleanup.RunIfDueAsync());
             Assert.Equal(CatalogExecutionOutcome.InProgress,
                 (await setup.Executor.RecoverAsync(User, key, Hash, CancellationToken.None)).Outcome);
@@ -343,40 +328,28 @@ public sealed class CatalogIdempotencyTests(Xunit.Abstractions.ITestOutputHelper
     }
 
     [RowVersionPersistenceTests.SqlFact]
-    public async Task DenyInsertBlocksBothCatalogTablesForRestrictedApplicationIdentity()
+    public async Task RevokedInsertBlocksCatalogWritesForRestrictedApplicationIdentity()
     {
         await using var db = await RowVersionPersistenceTests.OpenFixtureAsync();
-        await db.Database.ExecuteSqlRawAsync("""
-            CREATE USER CatalogMaintenanceFixture WITHOUT LOGIN;
-            GRANT SELECT, INSERT ON dbo.Categorias TO CatalogMaintenanceFixture;
-            GRANT SELECT, INSERT ON dbo.Bebidas TO CatalogMaintenanceFixture;
-            DENY INSERT ON dbo.Categorias TO CatalogMaintenanceFixture;
-            DENY INSERT ON dbo.Bebidas TO CatalogMaintenanceFixture;
-            EXECUTE AS USER = 'CatalogMaintenanceFixture';
-            BEGIN TRY
-                IF HAS_PERMS_BY_NAME('dbo.Categorias', 'OBJECT', 'SELECT') <> 1
-                    THROW 51000, 'Expected catalog reads to remain available', 1;
-                BEGIN TRY
-                    INSERT dbo.Categorias(Name) VALUES (N'Blocked fixture');
-                    THROW 51001, 'Category insert was allowed', 1;
-                END TRY BEGIN CATCH
-                    IF ERROR_NUMBER() <> 229 THROW;
-                END CATCH;
-                BEGIN TRY
-                    INSERT dbo.Bebidas(Name, Price, Quantity, CategoryId)
-                    VALUES (N'Blocked fixture', 1, 1, 1);
-                    THROW 51002, 'Drink insert was allowed', 1;
-                END TRY BEGIN CATCH
-                    IF ERROR_NUMBER() <> 229 THROW;
-                END CATCH;
-                REVERT;
-            END TRY BEGIN CATCH
-                REVERT;
-                THROW;
-            END CATCH;
-            """);
-    }
 
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE ROLE "fixture_placeholder" NOLOGIN;
+            GRANT USAGE ON SCHEMA catalog TO "fixture_placeholder";
+            GRANT SELECT, INSERT ON catalog."Bebidas", catalog."Categorias" TO "fixture_placeholder";
+            REVOKE INSERT ON catalog."Bebidas", catalog."Categorias" FROM "fixture_placeholder";
+            SET LOCAL ROLE "fixture_placeholder";
+            """);
+        Assert.False(await db.Database.SqlQueryRaw<bool>("""
+            SELECT has_table_privilege('catalog."Bebidas"', 'INSERT')
+                OR has_table_privilege('catalog."Categorias"', 'INSERT') AS "Value"
+            """).SingleAsync());
+        Assert.True(await db.Database.SqlQueryRaw<bool>("""
+            SELECT has_table_privilege('catalog."Bebidas"', 'SELECT')
+                AND has_table_privilege('catalog."Categorias"', 'SELECT') AS "Value"
+            """).SingleAsync());
+        await transaction.RollbackAsync();
+    }
     [RowVersionPersistenceTests.SqlFact]
     public async Task OversizedSnapshotRollsBackPreviouslySavedResource()
     {
@@ -422,7 +395,7 @@ public sealed class CatalogIdempotencyTests(Xunit.Abstractions.ITestOutputHelper
         Setup(AppDbContext db, params IInterceptor[] interceptors)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlServer(db.Database.GetConnectionString(), sql => sql.EnableRetryOnFailure())
+            .UseNpgsql(db.Database.GetConnectionString(), sql => sql.EnableRetryOnFailure())
             .AddInterceptors(interceptors).Options;
         var factory = new CatalogIdempotencyContextFactory(db, options);
         var clock = new ManualClock();

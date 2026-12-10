@@ -17,6 +17,13 @@ public sealed class CatalogConcurrencyHttpTests(ApiFactory factory) : IClassFixt
 {
     private const string Origin = "http://localhost:5173";
     private const string KnownTrace = "15d524f84ae94844a19c22b07122d888";
+    private static byte[] EncodeVersion(uint version)
+    {
+        var encoded = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(encoded, version);
+        return encoded;
+    }
+
     private const string ValidSyntax = "\"v1.AQIDBAUGBwg=.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"";
 
     [Theory]
@@ -128,12 +135,16 @@ public sealed class CatalogConcurrencyHttpTests(ApiFactory factory) : IClassFixt
         var bytes = await response.Content.ReadAsByteArrayAsync();
         var tag = response.Headers.ETag!;
         Assert.False(tag.IsWeak);
-        Assert.Equal($"\"v1.{Convert.ToBase64String(drink.RowVersion)}.{Convert.ToBase64String(SHA256.HashData(bytes))}\"", tag.Tag);
+        Assert.Equal($"\"v2.{Convert.ToBase64String(EncodeVersion(drink.RowVersion))}.{Convert.ToBase64String(SHA256.HashData(bytes))}\"", tag.Tag);
         using var edit = JsonDocument.Parse(bytes);
         Assert.Equal(drink.CategoryId, edit.RootElement.GetProperty("categoryId").GetInt32());
         Assert.Equal(drink.ImageUrl, edit.RootElement.GetProperty("imageUrl").GetString());
         Assert.False(edit.RootElement.TryGetProperty("category", out _));
         Assert.False(edit.RootElement.TryGetProperty("rowVersion", out _));
+
+        var sqlServerTag = tag.Tag.Replace("\"v2.", "\"v1.", StringComparison.Ordinal);
+        using var previousProvider = await Mutate(client, HttpMethod.Put, path, sqlServerTag, DrinkBody(drink, 9));
+        await AssertProblem(previousProvider, 412, "edit-conflict");
 
         drink.Category.Name = "Renamed category";
         await db.SaveChangesAsync();
@@ -145,6 +156,23 @@ public sealed class CatalogConcurrencyHttpTests(ApiFactory factory) : IClassFixt
         Assert.Equal("Renamed category", publicJson.RootElement[0].GetProperty("category").GetString());
         Assert.False(publicJson.RootElement[0].TryGetProperty("categoryId", out _));
         Assert.False(publicJson.RootElement[0].TryGetProperty("rowVersion", out _));
+    }
+
+    [RowVersionPersistenceTests.SqlFact]
+    public async Task PaginatedSearchUsesCaseInsensitiveLiteralSubstringOnPostgres()
+    {
+        await using var db = await RowVersionPersistenceTests.OpenFixtureAsync();
+        var drink = await Seed(db);
+        drink.Name = "Coffee %_ Blend";
+        db.Bebidas.Add(new Bebidas { Name = "Coffee XX Blend", CategoryId = drink.CategoryId });
+        await db.SaveChangesAsync();
+        using var app = Configure(required: true, db);
+        using var client = Client(app);
+        var query = Uri.EscapeDataString("COFFEE %_");
+        using var response = await client.GetAsync($"/api/bebidas/paginado?name={query}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var result = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal(drink.Id, Assert.Single(result.RootElement.GetProperty("dados").EnumerateArray()).GetProperty("id").GetInt32());
     }
 
     [RowVersionPersistenceTests.SqlFact]

@@ -163,15 +163,32 @@ builder.Services.AddAuthorization(options =>
 
 
 
+var postgresConnection = builder.Configuration.GetConnectionString("DefaultConnection");
+if (builder.Environment.IsProduction())
+{
+    try
+    {
+        var endpoint = new Npgsql.NpgsqlConnectionStringBuilder(postgresConnection);
+        if (endpoint.Host is null || !System.Text.RegularExpressions.Regex.IsMatch(endpoint.Host,
+                @"\A[a-zA-Z0-9-]+\.pooler\.supabase\.com\z") ||
+            endpoint.Port != 5432 || endpoint.SslMode != Npgsql.SslMode.VerifyFull)
+            throw new InvalidOperationException("Production requires the Supabase Session Pooler with SSL Mode=VerifyFull.");
+    }
+    catch (ArgumentException)
+    {
+        throw new InvalidOperationException("Invalid production PostgreSQL connection configuration.");
+    }
+}
+
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.EnableSensitiveDataLogging(false).UseSqlServer(
-        builder.Configuration.GetConnectionString("DefaultConnection"),
+    options.EnableSensitiveDataLogging(false).UseNpgsql(
+        postgresConnection,
         sqlOptions =>
         {
             sqlOptions.EnableRetryOnFailure(
                 maxRetryCount: 5,
                 maxRetryDelay: TimeSpan.FromSeconds(10),
-                errorNumbersToAdd: null
+                errorCodesToAdd: null
             );
         }
     ));

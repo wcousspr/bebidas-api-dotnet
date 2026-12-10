@@ -1,5 +1,5 @@
 using System.Net;
-using System.Reflection;
+
 using System.Threading.Channels;
 using crudEbancoDist8.Data;
 using crudEbancoDist8.Extensions;
@@ -7,7 +7,7 @@ using crudEbancoDist8.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -21,21 +21,20 @@ public class RoleRecoveryTests
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
 
     [Theory]
-    [InlineData(40197)]
-    [InlineData(40501)]
-    [InlineData(40613)]
-    [InlineData(10928)]
-    [InlineData(10929)]
-    [InlineData(49918)]
-    [InlineData(49919)]
-    [InlineData(49920)]
-    public async Task AzureTransientErrorAfterEfRetries_RecoversReadinessInSameHost(int number)
+    [InlineData("08000")]
+    [InlineData("08001")]
+    [InlineData("08003")]
+    [InlineData("08006")]
+    [InlineData("40001")]
+    [InlineData("40P01")]
+    [InlineData("53300")]
+    [InlineData("57P03")]
+    public async Task PostgresTransientErrorAfterEfRetries_RecoversReadinessInSameHost(string state)
     {
         var clock = new ManualBackoffClock();
         var sqlAvailable = false;
-        // Unknown first error: the worker must inspect the whole SqlException.Errors collection.
         var exhausted = new RetryLimitExceededException("Simulated EF retry exhaustion",
-            new InvalidOperationException("Simulated provider wrapper", SimulatedSqlError(50000, number)));
+            new InvalidOperationException("Simulated provider wrapper", SimulatedSqlError(state)));
         await using var host = await StartHost(clock, (_, role, _) => sqlAvailable
             ? Task.FromResult<IdentityRole?>(new IdentityRole(role))
             : Task.FromException<IdentityRole?>(exhausted), () => sqlAvailable);
@@ -59,17 +58,17 @@ public class RoleRecoveryTests
     }
 
     [Theory]
-    [InlineData(18456, 40501)]
-    [InlineData(40501, 18456)]
-    [InlineData(208, 40197)]
-    [InlineData(40613, 207)]
-    [InlineData(229, 49918)]
-    [InlineData(50000, 50001)]
-    public async Task ConfirmedPermanentErrorOrUnknownCodesWithoutTransient_StopWorker(int first, int second)
+    [InlineData("28P01")]
+    [InlineData("28000")]
+    [InlineData("42P01")]
+    [InlineData("42703")]
+    [InlineData("42501")]
+    [InlineData("P0001")]
+    public async Task ConfirmedPermanentOrUnknownCodes_StopWorker(string state)
     {
         var clock = new ManualBackoffClock();
         await using var host = await StartHost(clock, (_, _, _) =>
-            Task.FromException<IdentityRole?>(SimulatedSqlError(first, second)), () => true);
+            Task.FromException<IdentityRole?>(SimulatedSqlError(state)), () => true);
         await host.Worker.ExecuteTask!.WaitAsync(Deadline);
         Assert.Equal(1, host.Scopes.Started);
         Assert.False(clock.HasPending);
@@ -105,7 +104,7 @@ public class RoleRecoveryTests
     {
         var clock = new ManualBackoffClock();
         await using var host = await StartHost(clock, (_, _, _) =>
-            Task.FromException<IdentityRole?>(SimulatedSqlError(40613)), () => false);
+            Task.FromException<IdentityRole?>(SimulatedSqlError("57P03")), () => false);
         var backoff = await clock.NextAsync();
         using var stop = new CancellationTokenSource(Deadline);
         await host.App.StopAsync(stop.Token);
@@ -153,23 +152,8 @@ public class RoleRecoveryTests
         Assert.Equal(expected, response.StatusCode);
     }
 
-    // SqlClient 6.1.7 has no public factory for SQL errors. Reflection stays in the simulator.
-    private static SqlException SimulatedSqlError(params int[] numbers)
-    {
-        const BindingFlags nonPublic = BindingFlags.NonPublic | BindingFlags.Instance;
-        var errors = (SqlErrorCollection)Activator.CreateInstance(typeof(SqlErrorCollection), nonPublic: true)!;
-        var add = typeof(SqlErrorCollection).GetMethod("Add", nonPublic)!;
-        var errorConstructor = typeof(SqlError).GetConstructor(nonPublic, null,
-            [typeof(int), typeof(byte), typeof(byte), typeof(string), typeof(string), typeof(string),
-                typeof(int), typeof(Exception)], null)!;
-        foreach (var number in numbers)
-            add.Invoke(errors, [errorConstructor.Invoke([number, (byte)0, (byte)16, "", "simulated", "", 0, null])]);
-
-        var exceptionConstructor = typeof(SqlException).GetConstructor(nonPublic, null,
-            [typeof(string), typeof(SqlErrorCollection), typeof(Exception), typeof(Guid)], null)!;
-        return (SqlException)exceptionConstructor.Invoke(["simulated SQL failure", errors, null, Guid.Empty]);
-    }
-
+    private static PostgresException SimulatedSqlError(string state) =>
+        new("Simulated PostgreSQL failure", "ERROR", "ERROR", state);
     private sealed record SeedHost(WebApplication App, BackgroundService Worker, ScopeCounter Scopes) : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => App.DisposeAsync();

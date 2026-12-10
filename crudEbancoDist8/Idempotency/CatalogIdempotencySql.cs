@@ -2,9 +2,11 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using crudEbancoDist.Data;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using System.Buffers.Binary;
+using System.Diagnostics;
 
 namespace crudEbancoDist8.Idempotency;
 
@@ -33,52 +35,52 @@ internal readonly record struct CatalogKey(string UserId, CatalogOperation Opera
     }
 }
 
-internal static class CatalogIdempotencySql
+public static class PostgresTransactionLock
 {
-    public static async Task<bool> LockAsync(AppDbContext db, string name, int timeoutMs, CancellationToken token)
+    public static async Task<bool> AcquireAsync(AppDbContext db, string name, int timeoutMs, CancellationToken token)
     {
+        var key = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
+        var elapsed = Stopwatch.StartNew();
         await using var command = db.Database.GetDbConnection().CreateCommand();
         command.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
         command.CommandTimeout = 4;
-        command.CommandText = """
-            DECLARE @result int;
-            EXEC @result = sys.sp_getapplock @Resource = @resource, @LockMode = N'Exclusive',
-                @LockOwner = N'Transaction', @LockTimeout = @timeout, @DbPrincipal = N'public';
-            SELECT @result;
-            """;
-        command.Parameters.Add(new SqlParameter("@resource", System.Data.SqlDbType.NVarChar, 255) { Value = name });
-        command.Parameters.Add(new SqlParameter("@timeout", System.Data.SqlDbType.Int) { Value = timeoutMs });
-        var result = await command.ExecuteScalarAsync(token);
-        token.ThrowIfCancellationRequested();
-        return result switch
-        {
-            0 or 1 => true,
-            -1 => false,
-            _ => throw new CatalogLockFailure(result as int?)
-        };
-    }
+        command.CommandText = "SELECT pg_try_advisory_xact_lock(@key)";
+        command.Parameters.Add(new NpgsqlParameter<long>("key", key));
 
-    public static bool IsKeyCollision(DbUpdateException error) =>
-        error.InnerException is SqlException sql &&
-        sql.Errors.Cast<SqlError>().Any(entry => entry.Number is 2601 or 2627 &&
-            entry.Message.Contains($"'{CatalogIdempotencyMapping.KeyName}'", StringComparison.Ordinal));
+        while (true)
+        {
+            if (await command.ExecuteScalarAsync(token) is true)
+                return true;
+            var remaining = timeoutMs - elapsed.Elapsed.TotalMilliseconds;
+            if (remaining <= 0)
+                return false;
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(50, remaining)), token);
+        }
+    }
 }
 
-internal sealed class CatalogLockFailure(int? result) : InvalidOperationException($"SQL application lock failed ({result}).");
-
+internal static class CatalogIdempotencySql
+{
+    public static bool IsKeyCollision(DbUpdateException error) =>
+        error.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: CatalogIdempotencyMapping.KeyName
+        };
+}
 public sealed class CatalogIdempotencyContextFactory(AppDbContext source, DbContextOptions<AppDbContext> options)
 {
     public AppDbContext Create()
     {
-        var connection = new SqlConnectionStringBuilder(source.Database.GetConnectionString())
+        var connection = new NpgsqlConnectionStringBuilder(source.Database.GetConnectionString())
         {
-            ApplicationIntent = ApplicationIntent.ReadWrite,
-            ConnectRetryCount = 0,
-            ConnectTimeout = 5,
+
+
+            Timeout = 5,
             Enlist = false
         };
         return new AppDbContext(new DbContextOptionsBuilder<AppDbContext>(options)
-            .UseSqlServer(connection.ConnectionString, sql =>
+            .UseNpgsql(connection.ConnectionString, sql =>
                 sql.CommandTimeout(8).ExecutionStrategy(deps => new NonRetryingExecutionStrategy(deps)))
             .Options);
     }

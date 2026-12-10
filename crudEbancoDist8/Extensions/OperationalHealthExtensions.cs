@@ -1,7 +1,7 @@
 using crudEbancoDist.Data;
 using crudEbancoDist8.Data;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
@@ -88,12 +88,12 @@ internal sealed class SqlReadinessCheck(AppDbContext db) : IHealthCheck
     public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context, CancellationToken cancellationToken)
     {
-        var settings = new SqlConnectionStringBuilder(db.Database.GetConnectionString())
+        var settings = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString())
         {
-            ConnectTimeout = 3,
-            ConnectRetryCount = 0
+            Timeout = 3,
+            CommandTimeout = 3
         };
-        await using var connection = new SqlConnection(settings.ConnectionString);
+        await using var connection = new NpgsqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT 1";

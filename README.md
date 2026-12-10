@@ -1,17 +1,19 @@
 # Bebidas API
 
-API REST para gerenciamento de bebidas e categorias, desenvolvida com **ASP.NET Core 10 LTS**, **Entity Framework Core** e **SQL Server**. O projeto inclui autenticação JWT, autorização por roles, testes automatizados e execução com Docker Compose.
+API REST para gerenciamento de bebidas e categorias, desenvolvida com **ASP.NET Core 10 LTS**, **Entity Framework Core** e **PostgreSQL**. O projeto inclui autenticação JWT, autorização por roles, testes automatizados e execução com Docker Compose.
 
 ## Documentação operacional
 
 - [Operação e diagnóstico](docs/OPERATIONS.md)
 - [Backup e recuperação](docs/DISASTER-RECOVERY.md)
 - [Publicação e rollback](docs/DEPLOYMENT.md)
+- [Migração Azure SQL → PostgreSQL e configuração do Supabase](docs/POSTGRESQL-MIGRATION.md)
+- [Runbook do corte definitivo e rollback](docs/POSTGRESQL-CUTOVER.md)
 
 ## Tecnologias
 
 - C# e .NET 10 LTS / ASP.NET Core Web API
-- Entity Framework Core e SQL Server 2022
+- Entity Framework Core 10, Npgsql e PostgreSQL
 - ASP.NET Core Identity e JWT Bearer
 - AutoMapper
 - Swagger / OpenAPI
@@ -39,11 +41,11 @@ API REST para gerenciamento de bebidas e categorias, desenvolvida com **ASP.NET 
 - `crudEbancoDist8.Tests/`: testes unitários
 - `crudEbancoDist8.IntegrationTests/`: testes de integração
 - `Dockerfile`: imagem da API
-- `compose.yaml`: serviços da API e do SQL Server
+- `compose.yaml`: serviços da API e do PostgreSQL
 
 ## Pré-requisitos
 
-- .NET SDK 10.0.404, conforme `global.json`, para build, testes e uso do EF fora do Docker
+- .NET SDK 10.0.405, conforme `global.json`, para build, testes e uso do EF fora do Docker
 - Docker Desktop com Docker Compose
 
 Na raiz, confirme o SDK selecionado e compile a solução. O `global.json` aceita patches estáveis na faixa 10.0.4xx.
@@ -65,84 +67,51 @@ Pop-Location
 
 ## Executando com Docker Compose (desenvolvimento local)
 
-### 1. Configure as variáveis
-
-Na raiz do repositório, crie um arquivo `.env` (não o envie ao Git):
-
-```dotenv
-SQL_SA_PASSWORD=SUBSTITUA_POR_SENHA_FORTE
-JWT_KEY=SUBSTITUA_POR_CHAVE_ALEATORIA_LONGA
-JWT_ISSUER=BebidasApi
-JWT_AUDIENCE=BebidasApiUsers
-```
-
-Use valores reais e seguros. `JWT_ISSUER` e `JWT_AUDIENCE` devem corresponder às configurações usadas para emitir e validar tokens. O `.env` é destinado apenas ao desenvolvimento local; não é um mecanismo de gerenciamento de segredos para produção.
-
-### 2. Inicie somente o SQL Server
+Injete no PowerShell as variáveis `POSTGRES_PASSWORD`, `JWT_KEY`, `JWT_ISSUER` e `JWT_AUDIENCE` com valores de desenvolvimento. Para o Compose, injete `ConnectionStrings__DefaultConnection` no formato Npgsql, usando `Host=postgres;Port=5432;Database=distribuidora;Username=cdb;Password=<segredo>`. Use a sintaxe do Npgsql para escapar caracteres especiais da senha.
 
 ```powershell
-docker compose up -d sqlserver
+docker compose up -d postgres
 docker compose ps
 ```
 
-Aguarde o SQL Server estar saudável antes de continuar.
-
-### 3. Aplique as migrations no banco Docker
-
-No **PowerShell do Windows**, na raiz do repositório, carregue a senha do `.env` e defina a connection string **apenas para esta sessão**:
+Para criar o schema a partir do host, abra outra sessão com as configurações JWT de desenvolvimento e injete a conexão usando `Host=127.0.0.1` e a mesma porta e banco. Rode as migrations **somente no PostgreSQL local**:
 
 ```powershell
-$env:SQL_SA_PASSWORD = (Get-Content .env | Where-Object { $_ -match '^SQL_SA_PASSWORD=' } | Select-Object -First 1) -replace '^SQL_SA_PASSWORD=', ''
-$env:ConnectionStrings__DefaultConnection = "Server=tcp:127.0.0.1,1433;Database=DistribuidoraDb;User Id=sa;Password=$env:SQL_SA_PASSWORD;Encrypt=True;TrustServerCertificate=True"
-
-Push-Location .\crudEbancoDist8
-dotnet tool run dotnet-ef database update
-Pop-Location
+dotnet ef database update --project crudEbancoDist8 -- --environment Development
 ```
 
-> Esse comando é voltado ao ambiente local Windows, com a porta 1433 do banco Docker publicada em `127.0.0.1`. Não use a connection string do LocalDB ao aplicar migrations no Docker.
-
-### 4. Inicie a API
+Na sessão original, que usa `Host=postgres`, inicie a API:
 
 ```powershell
-docker compose up -d --build
-docker compose ps
-```
-
-Com os serviços em execução, abra o Swagger em **http://localhost:8080/swagger**.
-
-Para verificar logs:
-
-```powershell
+docker compose up -d --build api
 docker compose logs --tail=50 api
 ```
 
-> O banco Docker é independente do LocalDB. O seed inicializa as roles `Admin` e `User`. Para promover um usuário em um banco local que já possui um administrador, autentique-se com essa conta e use `POST /api/account/users/{userId}/roles/admin`. Para um banco sem administrador, siga o procedimento de provisionamento abaixo.
-
+O Swagger local fica em http://localhost:8080/swagger. O seed cria as roles `Admin` e `User`. Use o provisionador a seguir apenas para o primeiro administrador.
 ## Provisionamento do primeiro administrador
 
 O projeto Console `AdminProvisioning` atribui a role `Admin` a uma conta existente em um banco sem administradores. Ele roda separadamente da API, sem endpoint, migrations ou criação automática de usuário. A role `Admin` precisa existir. Cadastre antes a conta pelo fluxo normal e obtenha o ID exato do usuário por um canal autorizado. O provisionamento exige uma conta apta a entrar segundo o Identity, com senha cadastrada e sem bloqueio. As exigências de confirmação são as mesmas configuradas pela API.
 
-Injete a conexão em `CDB_ADMIN_SQL_CONNECTION` por um cofre ou mecanismo equivalente que a forneça apenas ao processo. Não cole valores reais em histórico de shell, comandos, arquivos do repositório ou logs. Configure também `CDB_ADMIN_ENVIRONMENT` com o nome do ambiente e, opcionalmente, `CDB_ADMIN_OPERATOR` com um identificador interno sem dados pessoais. Esse identificador é declaratório e não autentica o operador.
+Injete a conexão em `CDB_ADMIN_POSTGRES_CONNECTION` por um cofre ou mecanismo equivalente que a forneça apenas ao processo. Não cole valores reais em histórico de shell, comandos, arquivos do repositório ou logs. Configure também `CDB_ADMIN_ENVIRONMENT` com o nome do ambiente e, opcionalmente, `CDB_ADMIN_OPERATOR` com um identificador interno sem dados pessoais. Esse identificador é declaratório e não autentica o operador.
 
-No ambiente local, use conexão TCP em `127.0.0.1` com porta explícita e catálogo igual ao argumento `--database`. Obtenha o nome efetivo do servidor e do banco consultando `SERVERPROPERTY('ServerName')` e `DB_NAME()` numa sessão autorizada. Exemplo com nomes fictícios:
+No ambiente local, use conexão TCP em `127.0.0.1` com porta explícita e banco igual ao argumento `--database`. A ferramenta confere `current_database()` e `session_user`. Exemplo com nomes fictícios:
 
 ```powershell
 $env:CDB_ADMIN_ENVIRONMENT = 'Development'
-dotnet run --project AdminProvisioning -c Release -- --environment Development --server sql-local --database bares-local --user usuario-ficticio --dry-run
-dotnet run --project AdminProvisioning -c Release -- --environment Development --server sql-local --database bares-local --user usuario-ficticio
+dotnet run --project AdminProvisioning -c Release -- --environment Development --server 127.0.0.1 --database bares-local --user usuario-ficticio --dry-run
+dotnet run --project AdminProvisioning -c Release -- --environment Development --server 127.0.0.1 --database bares-local --user usuario-ficticio
 ```
 
 O dry-run só lê o banco e não reserva a oportunidade de promoção. Na execução de escrita, digite no terminal exatamente a frase mostrada, que inclui ambiente, servidor, banco e ID alvo. A entrada redirecionada é recusada. A ferramenta repete as verificações em uma transação SQL com bloqueio exclusivo para serializar execuções do Console. O alvo já administrador retorna sucesso idempotente. Se existir outro administrador, use o endpoint protegido de promoção com uma conta administrativa existente. Após a atribuição, faça novo login para obter um JWT com a role.
 
 ### Execução excepcional autorizada em produção
 
-1. Obtenha autorização registrada. Confirme com outro operador a instância Azure SQL, o banco e o ID exato da conta cadastrada. Se existir um administrador acessível, use o fluxo administrativo normal.
-2. Em estação autorizada, injete uma credencial temporária com os privilégios mínimos para ler o Identity e atribuir a role. Use o nome Azure SQL esperado, TLS com validação de certificado e o catálogo explícito. Configure `CDB_ADMIN_ENVIRONMENT=Production`.
+1. Obtenha autorização registrada. Confirme com outro operador o projeto Supabase, o banco e o ID exato da conta cadastrada. Se existir um administrador acessível, use o fluxo administrativo normal.
+2. Em estação autorizada, injete uma credencial temporária com os privilégios mínimos para ler o Identity e atribuir a role. Use o Session Pooler com `SSL Mode=VerifyFull`, role de conexão `<role>.<project-ref>` e banco explícito. Configure `CDB_ADMIN_ENVIRONMENT=Production`.
 3. Rode primeiro a simulação. Somente após verificar o resultado e receber autorização para escrever, repita a execução retirando apenas `--dry-run` e confirme a frase no terminal.
 
 ```powershell
-dotnet run --project AdminProvisioning -c Release -- --environment Production --server azure-sql-ficticio --database bares-ficticio --user usuario-ficticio --allow-production --dry-run
+dotnet run --project AdminProvisioning -c Release -- --environment Production --server abcdefghijklmnopqrst --database postgres --user usuario-ficticio --allow-production --dry-run
 ```
 
 4. Guarde o resultado JSON no registro de mudança, confirme a role com novo dry-run e verifique o login. Remova as variáveis do processo e revogue a credencial temporária. Se houver falha de conexão durante o commit, confira o estado com dry-run antes de tentar novamente.
@@ -158,7 +127,7 @@ O bloqueio protege execuções concorrentes da ferramenta no mesmo banco. Coorde
 | `5` | Falha operacional, bloqueio indisponível ou rejeição/verificação do Identity. |
 | `130` | Operação cancelada antes do commit. |
 
-Os testes SQL do Console precisam de um SQL Server Developer descartável no loopback, com `CDB_ADMIN_TEST_SQL` apontando para o catálogo `master`. Eles criam bancos de teste exclusivos e o descarte do container remove esses bancos. Sem essa configuração, somente os casos que exigem SQL são ignorados. Nunca aponte essa variável para uma instalação compartilhada.
+Os testes PostgreSQL do Console usam `CDB_TEST_POSTGRES`, com `Host=127.0.0.1` e `Database=postgres`. Use somente PostgreSQL descartável. O fixture cria bancos exclusivos, removidos no descarte do container.
 
 ## Executando sem Docker
 
@@ -198,9 +167,8 @@ Após 48 horas, consulte a [rota de recuperação](docs/DEPLOYMENT.md#recuperaç
 
 A substituição de imagem preserva a versão anterior, inclusive quando registros legados compartilham a URL sem registrar o identificador do asset. A API ainda tenta compensar uploads comprovadamente perdedores. O armazenamento pode crescer até a Etapa 125, que tratará da reconciliação de mídia e da coleta de órfãos.
 
-Os fixtures SQLite exercitam o comportamento da aplicação e ignoram `RowVersion` em um contexto exclusivo de testes. SQLite não gera o `rowversion` nativo do SQL Server. Para validar as migrations e os conflitos reais das entidades de catálogo, execute também os testes de persistência em SQL Server Developer descartável no loopback. Eles usam `CDB_ADMIN_TEST_SQL` com catálogo inicial `master`, a mesma configuração dos testes do Console. Os bancos criados pelos testes são descartados junto com o container.
+Os fixtures SQLite exercitam o comportamento da aplicação sem `xmin`. Para validar migrations, conflitos concorrentes, bloqueios e idempotência, execute a suíte completa com `CDB_TEST_POSTGRES` apontando para um PostgreSQL local descartável. A CI configura esse fixture.
 
-A Etapa 123.5.4 aprovou **164 testes de backend** com a configuração completa e **52 testes de frontend**, totalizando **216 testes permanentes**. O CI atual não provisiona o fixture `CDB_ADMIN_TEST_SQL` exigido por 52 casos de backend. Um check verde não substitui a execução completa das suítes. A automação completa fica para a Etapa 126.
 
 Após restore e build Release, execute os testes unitários e de integração a partir da raiz:
 
@@ -214,7 +182,7 @@ O GitHub Actions usa o SDK definido em `global.json`, audita dependências diret
 
 ## Validação da migração para .NET 10
 
-Use configuração de teste e um SQL Server isolado. Após o build Release, verifique o modelo contra o snapshot e gere o SQL para inspeção:
+Use configuração de teste e um PostgreSQL isolado. Após o build Release, verifique o modelo contra o snapshot e gere o SQL para inspeção:
 
 ```powershell
 Push-Location .\crudEbancoDist8
@@ -239,9 +207,9 @@ Em staging, compare os contratos HTTP com a versão anterior, incluindo tokens e
 
 ## Segurança e observações
 
-- Nunca publique `.env`, senhas do SQL Server, chaves JWT ou arquivos de User Secrets.
+- Nunca publique `.env`, senhas do banco, chaves JWT ou arquivos de User Secrets.
 - Não utilize credenciais de desenvolvimento em produção.
-- O SQL Server é publicado apenas na interface local (`127.0.0.1:1433`) na configuração de desenvolvimento.
+- O PostgreSQL do Compose é publicado apenas na interface local (`127.0.0.1:5432`) na configuração de desenvolvimento.
 - O Swagger está habilitado no ambiente `Development`; revise a configuração antes de fazer deploy.
 - O banco utiliza volume persistente do Docker. **`docker compose down -v` remove o volume e pode apagar os dados.**
 - As migrations não são executadas automaticamente pelo Compose descrito aqui; aplique-as antes da primeira inicialização da API em um banco vazio.

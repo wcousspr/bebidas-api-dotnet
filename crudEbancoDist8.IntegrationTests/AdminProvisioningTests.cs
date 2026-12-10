@@ -6,7 +6,7 @@ using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Extensions;
 using crudEbancoDist8.Models;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,15 +15,15 @@ namespace crudEbancoDist8.IntegrationTests;
 
 public sealed class AdminProvisioningTests
 {
-    private const string FixtureVariable = "CDB_ADMIN_TEST_SQL";
+    private const string FixtureVariable = "CDB_TEST_POSTGRES";
     private static readonly string[] LocalArguments =
-        ["--environment", "Development", "--server", "fixture-sql", "--database", "fixture-db", "--user", "fixture-user"];
+        ["--environment", "Development", "--server", "127.0.0.1", "--database", "fixture-db", "--user", "fixture-user"];
 
     [Fact]
     public void LocalConfigurationRejectsAnotherEnvironmentDatabaseAndRemoteServer()
     {
         var target = Assert.IsType<ProvisioningOptions>(ProvisioningOptions.Parse(LocalArguments));
-        const string local = "Server=tcp:127.0.0.1,1433;Database=fixture-db;Integrated Security=true";
+        const string local = "Host=127.0.0.1;Port=5432;Database=fixture-db;Username=local";
         Assert.NotNull(target.ValidateConnection("Development", local));
         Assert.Null(target.ValidateConnection("Production", local));
         Assert.Null(target.ValidateConnection("Development", local.Replace("fixture-db", "other-db")));
@@ -32,16 +32,16 @@ public sealed class AdminProvisioningTests
     }
 
     [Fact]
-    public void ProductionRequiresOptInAndVerifiedAzureTlsConfiguration()
+    public void ProductionRequiresOptInAndVerifiedSupabaseTlsConfiguration()
     {
         string[] args =
-            ["--environment", "Production", "--server", "fixture-sql", "--database", "fixture-db", "--user", "fixture-user"];
+            ["--environment", "Production", "--server", "abcdefghijklmnopqrst", "--database", "fixture-db", "--user", "fixture-user"];
         Assert.Null(ProvisioningOptions.Parse(args));
         var target = Assert.IsType<ProvisioningOptions>(ProvisioningOptions.Parse([.. args, "--allow-production"]));
-        const string azure = "Server=tcp:fixture-sql.database.windows.net,1433;Database=fixture-db;Encrypt=True";
-        Assert.NotNull(target.ValidateConnection("Production", azure));
-        Assert.Null(target.ValidateConnection("Production", azure + ";TrustServerCertificate=True"));
-        Assert.Null(target.ValidateConnection("Production", azure.Replace("fixture-sql", "other-sql")));
+        const string pooler = "Host=aws-fixture.pooler.supabase.com;Port=5432;Database=fixture-db;Username=provisioner.abcdefghijklmnopqrst;SSL Mode=VerifyFull";
+        Assert.NotNull(target.ValidateConnection("Production", pooler));
+        Assert.Null(target.ValidateConnection("Production", pooler.Replace("VerifyFull", "Require")));
+        Assert.Null(target.ValidateConnection("Production", pooler.Replace("abcdefghijklmnopqrst", "zyxwvutsrqponmlkjihg")));
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class AdminProvisioningTests
             start.ArgumentList.Add(arg);
         start.Environment[ProvisioningOptions.EnvironmentVariable] = "Development";
         start.Environment[ProvisioningOptions.ConnectionVariable] =
-            "Server=tcp:127.0.0.1,1;Database=fixture-db;User ID=privacy-fixture-user;Password=privacy-fixture-password;TrustServerCertificate=True";
+            "Host=127.0.0.1;Port=1;Database=fixture-db;Username=privacy-fixture-user;Password=privacy-fixture-password";
         start.Environment["CDB_ADMIN_OPERATOR"] = "operator-fixture";
 
         using var process = Process.Start(start)!;
@@ -171,7 +171,7 @@ public sealed class AdminProvisioningTests
         public SqlFixtureFactAttribute()
         {
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(FixtureVariable)))
-                Skip = $"Requires isolated SQL Server configured through {FixtureVariable}.";
+                Skip = $"Requires isolated PostgreSQL configured through {FixtureVariable}.";
         }
     }
 
@@ -181,28 +181,12 @@ public sealed class AdminProvisioningTests
 
         internal static async Task<Fixture> CreateAsync(bool createRole = true)
         {
-            var sql = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(FixtureVariable));
-            if (!System.Text.RegularExpressions.Regex.IsMatch(sql.DataSource, @"\Atcp:127\.0\.0\.1,[0-9]{1,5}\z") ||
-                sql.InitialCatalog != "master")
-                throw new InvalidOperationException("Tests require explicit loopback SQL Server and master as the starting catalog.");
-
-            string server;
-            await using (var db = new SqlConnection(sql.ConnectionString))
-            {
-                await db.OpenAsync();
-                await using var command = db.CreateCommand();
-                command.CommandText = "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')), CONVERT(nvarchar(128), SERVERPROPERTY('Edition'));";
-                await using var reader = await command.ExecuteReaderAsync();
-                if (!await reader.ReadAsync() || !reader.GetString(1).Contains("Developer", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Tests require local SQL Server Developer edition.");
-                server = reader.GetString(0);
-            }
-            sql.InitialCatalog = "CdbAdminTest_" + Guid.NewGuid().ToString("N");
-            var fixture = new Fixture(sql.ConnectionString, server, sql.InitialCatalog);
+            await using var db = await RowVersionPersistenceTests.OpenFixtureAsync("cdb_admin_");
+            var pg = new NpgsqlConnectionStringBuilder(db.Database.GetConnectionString());
+            var fixture = new Fixture(pg.ConnectionString, pg.Host!, pg.Database!);
             try
             {
-                await using var scope = fixture._services.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
+
                 if (createRole)
                     await fixture.CreateAdminRoleAsync();
                 return fixture;
@@ -261,7 +245,7 @@ public sealed class AdminProvisioningTests
             services.AddAuthenticationCore();
             services.AddDbContext<AppDbContext>(options =>
             {
-                options.UseSqlServer(connection);
+                options.UseNpgsql(connection);
                 if (interceptor is not null)
                     options.AddInterceptors(interceptor);
             });

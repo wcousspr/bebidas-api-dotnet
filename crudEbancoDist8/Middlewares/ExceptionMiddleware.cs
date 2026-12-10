@@ -1,9 +1,9 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text.Json;
 using crudEbancoDist8.Extensions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 
 namespace crudEbancoDist8.Middlewares;
 
@@ -52,9 +52,9 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
             if (!successfulProbe)
             {
                 // Provider exceptions can embed connection details, SQL or user input.
-                logger.Log(level, "HTTP {Method} {Route} retornou {StatusCode} em {ElapsedMs} ms. TraceId: {TraceId}. ErrorType: {ErrorType}. SqlErrorNumber: {SqlErrorNumber}. ReadinessCause: {ReadinessCause}",
+                logger.Log(level, "HTTP {Method} {Route} retornou {StatusCode} em {ElapsedMs} ms. TraceId: {TraceId}. ErrorType: {ErrorType}. SqlState: {SqlState}. ReadinessCause: {ReadinessCause}",
                     SafeMethod(context.Request.Method), route, status, Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                    traceId, failure?.GetType().Name, GetSqlErrorNumber(failure),
+                    traceId, failure?.GetType().Name, GetSqlState(failure),
                     context.Items[OperationalHealthExtensions.ReadinessCauseKey]);
             }
         }
@@ -66,12 +66,12 @@ public class ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddlewa
         _ => "OTHER"
     };
 
-    private static int? GetSqlErrorNumber(Exception? error)
+    private static string? GetSqlState(Exception? error)
     {
         for (var cause = error; cause is not null; cause = cause.InnerException)
         {
-            if (cause is SqlException sql)
-                return sql.Number;
+            if (cause is PostgresException sql)
+                return sql.SqlState;
         }
         return null;
     }
