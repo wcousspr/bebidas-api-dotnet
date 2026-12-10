@@ -2,6 +2,8 @@
 
 Consulte também [operação e diagnóstico](OPERATIONS.md) e [publicação e rollback](DEPLOYMENT.md).
 
+O ensaio de recuperação descrito abaixo vale para o Azure SQL. Para o corte e o retorno entre provedores, siga o [procedimento PostgreSQL](POSTGRESQL-MIGRATION.md). Confirme a política e ensaie o restore do Supabase antes de liberar escritas no novo banco.
+
 ### Continuidade da idempotência após PITR
 
 Uma restauração para um ponto no tempo pode perder registros de idempotência e tombstones gravados depois do ponto restaurado. A garantia de idempotência depende da continuidade do histórico persistido. Uma chave ausente na cópia restaurada deixa o resultado inconclusivo e não comprova que a criação original falhou.

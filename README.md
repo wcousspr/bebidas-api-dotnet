@@ -7,6 +7,8 @@ API REST para gerenciamento de bebidas e categorias, desenvolvida com **ASP.NET 
 - [Operação e diagnóstico](docs/OPERATIONS.md)
 - [Backup e recuperação](docs/DISASTER-RECOVERY.md)
 - [Publicação e rollback](docs/DEPLOYMENT.md)
+- [Migração Azure SQL → PostgreSQL e configuração do Supabase](docs/POSTGRESQL-MIGRATION.md)
+- [Runbook do corte definitivo e rollback](docs/POSTGRESQL-CUTOVER.md)
 
 ## Tecnologias
 

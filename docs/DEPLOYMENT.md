@@ -6,7 +6,7 @@ Consulte também [operação e diagnóstico](OPERATIONS.md) e [backup e recupera
 
 1. Crie uma branch a partir da base adequada e abra um PR com destino a `main`. Revise o diff, a compatibilidade do schema e o comportamento do frontend antes de aprovar.
 2. No [workflow](../.github/workflows/ci.yml), confirme que o SHA do PR passou pela restauração e auditoria NuGet, pela consulta de dependências vulneráveis diretas e transitivas, pelo build Release e pelos testes. O workflow roda em PRs para `main`, pushes em `main` e execução manual. Revise os resultados da auditoria. A execução do comando de consulta, por si só, não demonstra ausência de vulnerabilidades.
-3. Registre os resultados dos testes adicionais que exigem SQL Server descartável. Os comandos básicos a partir da raiz são:
+3. Registre os resultados dos testes de integração com PostgreSQL descartável. Os comandos básicos a partir da raiz são:
 
 ```powershell
 dotnet restore crudEbancoDist8.slnx
@@ -14,7 +14,7 @@ dotnet build crudEbancoDist8.slnx --configuration Release --no-restore
 dotnet test crudEbancoDist8.slnx --configuration Release --no-build --no-restore
 ```
 
-A validação local da Etapa 123.5.4 aprovou **164 testes de backend** com a configuração completa e **52 testes de frontend**, totalizando **216 testes permanentes**. O CI atual não provisiona o fixture SQL Server Developer descartável exigido pelos **52 casos de backend** condicionados a `CDB_ADMIN_TEST_SQL`. Sem o fixture, esses casos são ignorados. A aprovação do CI não substitui a evidência de execução completa das duas suítes nos SHAs candidatos. A automação completa fica para a Etapa 126. Consulte o [README](../README.md#provisionamento-do-primeiro-administrador) para configurar o fixture.
+A CI sobe um PostgreSQL descartável para a suíte de integração. Para o corte entre provedores, siga o [procedimento de migração e rollback](POSTGRESQL-MIGRATION.md).
 
 ## Render
 
@@ -47,9 +47,9 @@ Se a versão nova já estiver ativa e causar regressão, siga primeiro a seção
 <a id="concorrencia-nas-edicoes"></a>
 ## Concorrência nas edições
 
-Aplique a migration `20261130012932_AddOptimisticConcurrencyRowVersions` de forma autorizada antes de subir o novo binário. Os detalhes administrativos são `GET /api/bebidas/{id}/edicao` e `GET /api/categorias/{id}/edicao`. Eles mantêm as regras de autorização administrativa e devolvem JSON sem cache. A bebida inclui `categoryId` e a URL atual da imagem, sem campos derivados da categoria. Os detalhes e as listas públicas existentes mantêm seus contratos.
+Aplique a migration inicial do PostgreSQL e valide o catálogo antes de subir o novo binário. Os detalhes administrativos são `GET /api/bebidas/{id}/edicao` e `GET /api/categorias/{id}/edicao`. Eles mantêm as regras de autorização administrativa e devolvem JSON sem cache. A bebida inclui `categoryId` e a URL atual da imagem, sem campos derivados da categoria. Os detalhes e as listas públicas existentes mantêm seus contratos.
 
-Guarde a `ETag` forte da mesma resposta que preencheu o formulário e envie o valor completo, incluindo aspas, em `If-Match` no `PUT` ou `DELETE` de uma bebida ou categoria e no `POST` de imagem. A tag é opaca. Na implementação, combina versão de formato, `RowVersion` em Base64 e o hash SHA-256 dos bytes do JSON de edição. O endpoint entrega uma representação UTF-8 fixa. Se forem introduzidas variantes de representação ou codificação, cada variante precisa de um validador forte apropriado. O CORS expõe `ETag` às origens já autorizadas.
+Guarde a `ETag` forte da mesma resposta que preencheu o formulário e envie o valor completo, incluindo aspas, em `If-Match` no `PUT` ou `DELETE` de uma bebida ou categoria e no `POST` de imagem. A tag é opaca. Na implementação, combina versão de formato, o token `xmin` em Base64 e o hash SHA-256 dos bytes do JSON de edição. O endpoint entrega uma representação UTF-8 fixa. Se forem introduzidas variantes de representação ou codificação, cada variante precisa de um validador forte apropriado. O CORS expõe `ETag` às origens já autorizadas.
 
 Exemplo com host e credencial fictícios. Substitua `$ETAG_CAPTURADA` pelo header completo do primeiro retorno.
 
@@ -88,7 +88,7 @@ SQL e Cloudinary não compartilham transação. Compensações sem confirmação
 
 ## Idempotência nas criações do catálogo
 
-As migrations `20261201185837_AddCatalogIdempotency` e `20261202171833_PreserveCatalogIdempotencyTombstones` criam e expandem a tabela de idempotência. Aplique ambas antes de publicar o binário. A segunda mantém a primeira intacta para suportar bancos onde ela já tenha sido aplicada. Para linhas anteriores, calcula a confirmação a partir da expiração menos 48 horas e extrai as referências quando o snapshot permite. A implantação deve evitar sobreposição com um binário de idempotência anterior que ainda exclua linhas ou desconheça a nova coluna obrigatória.
+A migration inicial PostgreSQL cria a tabela de idempotência com suporte a tombstones. O importador transfere os registros existentes do SQL Server preservando a chave e a versão do fingerprint. O histórico de migrations do Azure permanece na origem.
 
 | Rota administrativa | Sucesso | Configuração para exigir a chave |
 | --- | --- | --- |
@@ -125,19 +125,19 @@ Os novos erros têm `traceId` e tipo no formato `urn:codigo-dos-bares:problem:<t
 
 Publique com as duas exigências desativadas, valide replay e recuperação de timeouts com o frontend e identifique os clientes do lote. Ative cada exigência quando os respectivos clientes estiverem preparados. Em caso de timeout ou resultado incerto, aguarde e preserve a chave e o conteúdo originais. Confirme que o backend compatível está disponível antes de consultar a rota separada de recuperação. Desative o reenvio automático do POST de criação. Se o resultado continuar inconclusivo, reconcilie manualmente antes de iniciar outra criação.
 
-A chave primária não clusterizada tem `UserId nvarchar(450)` com collation `Latin1_General_100_BIN2`, `Operation smallint` e `Key uniqueidentifier`. O tamanho máximo de 918 bytes ultrapassa o limite da chave clusterizada. O código rejeita IDs com espaço ASCII final, controles ou UTF-16 inválido. A restrição SQL exclui o espaço ASCII final para evitar a equivalência por preenchimento do SQL Server. O mesmo ID ordinal validado entra no hash que nomeia o bloqueio. As operações 1, 2 e 3 identificam bebida, categoria e lote.
+A chave primária composta usa `UserId varchar(450) COLLATE "C"`, `Operation smallint` e `Key uuid`. O bloqueio transacional do PostgreSQL deriva uma chave inteira de 64 bits da identidade, operação e chave original. As operações 1, 2 e 3 identificam bebida, categoria e lote.
 
 O hash v1 é SHA-256 dos DTOs já vinculados e validados pelo chamador. Para bebida, a ordem de escrita é nome, descrição, preço, quantidade e categoria. O preço é decimal canônico em cultura invariável, sem zeros de escala e sem arredondamento adicional. Descrição omitida e `null` são equivalentes após vinculação. String vazia continua distinta. O nome é preservado no cadastro individual de bebida e categoria. No lote, aplica-se o mesmo `Trim()` do serviço atual e preserva-se a ordem dos itens. Categoria usa apenas nome. Propriedades JSON fora do DTO, ordem de propriedades recebidas e espaços entre tokens JSON não afetam o hash. Mudanças semânticas futuras precisam de nova versão e política de compatibilidade durante a retenção.
 
-O contexto de escrita desativa replay e reconexão do SqlClient para este fluxo. O bloqueio exclusivo é transacional, com espera de dois segundos. A criação, a obtenção dos IDs e o snapshot são confirmados na mesma transação. O callback deve usar apenas o contexto recebido e não iniciar ou confirmar transações nem chamar serviços externos. Uma falha no commit aciona leitura independente no primário, limitada a cinco segundos. Sem confirmação, o resultado permanece incerto. A consulta posterior pela rota de recuperação readquire o lock da mesma chave.
+O contexto transacional não repete gravações automaticamente. O bloqueio tenta adquirir um advisory lock transacional por até dois segundos. Após falha de commit, uma leitura independente tenta reconciliar o resultado no destino configurado. Ausência de registro mantém o resultado incerto.
 
-Snapshots JSON de sucesso são limitados a 128 KiB de armazenamento UTF-16 e o caminho local opcional a 512 caracteres. A validação local mediu 364.702 bytes UTF-16 para 25 itens com campos no limite, caracteres escapados e Unicode. O teto de 25 itens não garante que a resposta caiba, e a compatibilidade dos demais consumidores do lote ainda é desconhecida. O fluxo com chave limita a resposta serializada antes do commit. O fluxo sem chave preserva os limites legados. Se for necessário um máximo explícito de itens, valide os consumidores e mantenha o controle do tamanho serializado.
+Snapshots JSON de sucesso são limitados a 128 KiB em UTF-16 na validação da API e o caminho local opcional a 512 caracteres. A validação local mediu 364.702 bytes UTF-16 para 25 itens com campos no limite, caracteres escapados e Unicode. O teto de 25 itens não garante que a resposta caiba, e a compatibilidade dos demais consumidores do lote ainda é desconhecida. O fluxo com chave limita a resposta serializada antes do commit. O fluxo sem chave preserva os limites legados. Se for necessário um máximo explícito de itens, valide os consumidores e mantenha o controle do tamanho serializado.
 
 O snapshot fica disponível por 48 horas em UTC. A expiração vale pelo relógio do servidor mesmo antes da compactação. Com conteúdo divergente, o POST devolve `idempotency-key-reused` mesmo após a expiração. A compactação elimina corpo, status HTTP original e Location numa atualização transacional. Identidade, operação, chave única, fingerprint, confirmação, expiração e referências ficam permanentemente na mesma linha, sem vínculo em cascata com o catálogo. Um ID individual cabe sempre. Para lote, os IDs inteiros ficam na ordem original em até 2.048 bytes de JSON ASCII. Quando a lista completa não cabe, a referência fica nula e a confirmação permanece.
 
 O ASP.NET Core executa a compactação após enviar uma resposta de nova criação confirmada, usando escopo próprio e cancelamento do desligamento do host. A compactação usa índice filtrado de snapshots ativos, até 32 candidatos, orçamento de cinco segundos e intervalo mínimo de 15 minutos por processo. O lock global impede duas compactações simultâneas. O lock por chave sem espera pula operações ativas. Sem tráfego ou com muitas expirações, snapshots podem ficar armazenados depois do prazo, mas ficam indisponíveis para replay. Uma falha pode adiar a compactação sem mudar a resposta de criação.
 
-Em SQL Server descartável, 10.000 tombstones com identidades de 36 caracteres, 90% de criações individuais e 10% de lotes com dez IDs reservaram 241 páginas de dados e 177 da chave primária. O índice filtrado de expiração reservou zero páginas para essa amostra composta só de tombstones. O total medido foi 3,27 MiB, cerca de 342 bytes por linha. Projeções lineares em MiB, excluindo snapshots ativos, log, backups e variações de ocupação das páginas:
+Na validação histórica do SQL Server, 10.000 tombstones com identidades de 36 caracteres, 90% de criações individuais e 10% de lotes com dez IDs reservaram 241 páginas de dados e 177 da chave primária. O índice filtrado de expiração reservou zero páginas para essa amostra composta só de tombstones. O total medido foi 3,27 MiB, cerca de 342 bytes por linha. Projeções lineares em MiB, excluindo snapshots ativos, log, backups e variações de ocupação das páginas:
 
 | Criações/dia | 1 ano | 5 anos | 10 anos |
 | ---: | ---: | ---: | ---: |
@@ -145,7 +145,7 @@ Em SQL Server descartável, 10.000 tombstones com identidades de 36 caracteres, 
 | 100 | 11,92 | 59,60 | 119,20 |
 | 1.000 | 119,20 | 595,98 | 1.191,95 |
 
-As páginas são reservadas para reutilização pelo SQL Server. Compactar libera espaço dentro da tabela para reutilização, sem garantir redução do arquivo do banco.
+Os números históricos ilustram a ordem de grandeza do armazenamento. Avalie o espaço real no PostgreSQL com `pg_total_relation_size`.
 
 ### Recuperação de criações
 
@@ -167,13 +167,13 @@ Um recibo expirado pode ser `{"state":"confirmed-expired","confirmedAtUtc":"2026
 
 1. Antes de trocar o binário, suspenda `POST /api/bebidas`, `POST /api/categorias` e `POST /api/bebidas/lote` em uma barreira que independa da versão em execução. Bloqueie novas escritas e confirme que clientes antigos e abas em cache também recebem a recusa. Se houver acesso direto à origem, a barreira precisa cobrir esse acesso.
 2. Drene requisições admitidas anteriormente e callbacks de compactação. Confira as criações em andamento antes de trocar de binário. Preserve tentativas inconclusivas para reconciliação.
-3. Uma barreira SQL possível é negar `INSERT` em `dbo.Bebidas` e `dbo.Categorias` à identidade restrita da aplicação. Guarde os grants e roles originais, aplique a barreira por uma identidade operacional separada e verifique o efeito com as permissões efetivas da aplicação. SQL Server descartável confirmou erro 229 nas duas tabelas com um usuário fictício restrito, mesmo com grants de INSERT. Logins proprietários ou privilegiados e escritas por procedimentos com cadeia de propriedade exigem verificação separada. Se a barreira não for comprovada, suspenda o backend para escritas ou use um binário de fallback que rejeite as três criações.
-4. Preserve a tabela de idempotência, os tombstones, RowVersion e o histórico das migrations. Faça rollback somente do binário. Mantenha criações suspensas enquanto houver versão sem a garantia de tombstone. Um binário anterior pode falhar ao interpretar o schema atual e não deve receber tráfego de criação.
+3. Uma barreira PostgreSQL possível é revogar `INSERT` em `catalog."Bebidas"` e `catalog."Categorias"` da role restrita dedicada. Verifique privilégios efetivos e heranças. Se a barreira não for comprovada, suspenda as escritas pelo serviço.
+4. Preserve a tabela de idempotência, os tombstones e o histórico das migrations. Faça rollback somente do binário. Mantenha criações suspensas enquanto houver versão sem a garantia de tombstone. Um binário anterior pode falhar ao interpretar o schema atual e não deve receber tráfego de criação.
 5. Confirme o SHA ativo, valide leituras e verifique que as três escritas continuam bloqueadas. Reabra somente após validar uma versão compatível, o replay e a recuperação. Restaure as permissões originais somente se a barreira SQL tiver sido usada.
 
 O rollback no Render pode reutilizar configurações e variáveis de ambiente do deploy-alvo. Antes da troca, identifique todos os destinos e principais SQL efetivos do candidato e do artefato de rollback. A conexão do artefato anterior pode apontar para outro banco ou usar outra identidade. Comprove o bloqueio das três rotas com as identidades efetivas e em todos os caminhos até a API, incluindo o acesso direto à origem. A barreira deve continuar efetiva durante a troca, independentemente do binário e da versão do frontend. Se a proteção não puder ser comprovada, mantenha as criações indisponíveis em todas as entradas da API. [Configurações associadas ao rollback no Render](https://render.com/docs/rollbacks#whats-rolled-back)
 
-A Etapa 123.5.4 concluiu o ensaio local com SQL Server descartável e identidade restrita. A barreira bloqueou as três criações no candidato e no binário `a4f8a3f`, inclusive para uma aba aberta antes da troca. O candidato voltou a recuperar uma tentativa pendente com a barreira ainda ativa. Em produção, o operador ainda precisa verificar destinos, principais, permissões efetivas e cobertura de todas as entradas. Drene requisições e callbacks antes da troca e preserve o schema expandido, o ledger, os tombstones, as colunas `RowVersion` e o histórico das migrations.
+Antes da troca de provedor, a Etapa 123.5.4 registrou um ensaio local com SQL Server descartável e identidade restrita. A barreira bloqueou as três criações no candidato e no binário `a4f8a3f`, inclusive para uma aba aberta antes da troca. O candidato voltou a recuperar uma tentativa pendente com a barreira ainda ativa. Em produção, o operador ainda precisa verificar destinos, principais, permissões efetivas e cobertura de todas as entradas. Drene requisições e callbacks antes da troca e preserve o schema expandido, o ledger, os tombstones, as colunas `RowVersion` e o histórico das migrations.
 
 ## Console de provisionamento
 
