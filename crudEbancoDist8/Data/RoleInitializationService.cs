@@ -1,4 +1,5 @@
 using crudEbancoDist.Data;
+using crudEbancoDist8.Options;
 using Microsoft.AspNetCore.Identity;
 using Npgsql;
 
@@ -31,7 +32,8 @@ internal sealed class RoleInitializationService(
     IServiceScopeFactory scopes,
     RoleInitializationState state,
     ILogger<RoleInitializationService> logger,
-    TimeProvider? timeProvider = null) : BackgroundService
+    TimeProvider? timeProvider = null,
+    MaintenanceMode? maintenance = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -45,7 +47,18 @@ internal sealed class RoleInitializationService(
                 await using var scope = scopes.CreateAsyncScope();
                 var roles = scope.ServiceProvider.GetRequiredService<InitializationRoleManager>();
                 roles.AttemptToken = attempt.Token;
-                await IdentitySeeder.SeedRolesAsync(roles);
+                if (maintenance?.Enabled == true)
+                {
+                    if (!await IdentitySeeder.RequiredRolesExistAsync(roles))
+                    {
+                        logger.LogWarning("Roles obrigatórias ausentes durante a manutenção. Readiness indisponível.");
+                        return;
+                    }
+                }
+                else
+                {
+                    await IdentitySeeder.SeedRolesAsync(roles);
+                }
                 attempt.Token.ThrowIfCancellationRequested();
                 state.MarkReady();
                 logger.LogInformation("Roles obrigatórias inicializadas.");

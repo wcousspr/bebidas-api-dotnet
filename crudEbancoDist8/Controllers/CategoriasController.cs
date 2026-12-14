@@ -12,6 +12,7 @@ using Npgsql;
 using Microsoft.Extensions.Options;
 using crudEbancoDist8.Idempotency;
 using crudEbancoDist8.Services;
+using crudEbancoDist8.Middlewares;
 
 
 namespace crudEbancoDist8.Controllers
@@ -38,6 +39,7 @@ namespace crudEbancoDist8.Controllers
         
         [HttpGet]
         [AllowAnonymous]
+        [MaintenanceRead]
 
         public async Task<ActionResult<IEnumerable<ReadCategoriasDto>>> GetCategorias()
         {

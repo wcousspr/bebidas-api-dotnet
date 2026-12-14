@@ -6,16 +6,23 @@ namespace crudEbancoDist.Data
 {
     public static class IdentitySeeder
     {
+        private static readonly string[] RequiredRoles = [AppRoles.Admin, AppRoles.User];
+
+        internal static async Task<bool> RequiredRolesExistAsync(RoleManager<IdentityRole> roleManager)
+        {
+            foreach (var role in RequiredRoles)
+            {
+                if (!await roleManager.RoleExistsAsync(role))
+                    return false;
+            }
+
+            return true;
+        }
+
         public static async Task SeedRolesAsync(
             RoleManager<IdentityRole> roleManager)
         {
-            string[] roles =
-            {
-                AppRoles.Admin,
-                AppRoles.User
-            };
-
-            foreach (var role in roles)
+            foreach (var role in RequiredRoles)
             {
                 var roleExists =
                     await roleManager.RoleExistsAsync(role);
