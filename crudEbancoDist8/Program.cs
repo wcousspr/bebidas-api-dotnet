@@ -16,6 +16,9 @@ using System.Diagnostics;
 
 
 var builder = WebApplication.CreateBuilder(args);
+var maintenance = MaintenanceMode.FromConfiguration(builder.Configuration,
+    Environment.GetEnvironmentVariable("Maintenance__Enabled"));
+builder.Services.AddSingleton(maintenance);
 
 // Keep the native request Activity active when hosting diagnostics are filtered.
 using var requestActivityListener = new ActivityListener
@@ -38,7 +41,7 @@ if (builder.Environment.IsProduction())
 
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("FrontendPolicy", policy =>
+    options.AddPolicy(MaintenanceMiddleware.CorsPolicy, policy =>
     {
         policy.WithOrigins(
                   "http://localhost:5173",
@@ -199,16 +202,17 @@ builder.Services.AddProjectIdentity();
 
 builder.Services.AddApplicationServices();
 builder.Services.AddScoped<IImageStorageService, CloudinaryImageStorageService>();
-builder.Services.AddOperationalHealth(builder.Environment.IsEnvironment("Testing"));
+builder.Services.AddOperationalHealth(builder.Environment.IsEnvironment("Testing"), maintenance.Enabled);
 
 
 
 var app = builder.Build();
+app.Logger.LogInformation("Modo de manutenção habilitado: {MaintenanceEnabled}.", maintenance.Enabled);
 
 
 app.UseMiddleware<ExceptionMiddleware>();
 
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() && !maintenance.Enabled)
 {
     app.UseSwagger();
     app.UseSwaggerUI(options =>
@@ -219,11 +223,27 @@ if (app.Environment.IsDevelopment())
 
 
 
-app.UseWhen(context => !context.Request.Path.StartsWithSegments("/health"),
-    branch => branch.UseHttpsRedirection());
+if (!maintenance.Enabled)
+{
+    app.UseWhen(context => !context.Request.Path.StartsWithSegments("/health"),
+        branch => branch.UseHttpsRedirection());
+}
 
 app.UseRouting();
-app.UseCors("FrontendPolicy");
+if (maintenance.Enabled)
+{
+    app.UseMiddleware<MaintenanceMiddleware>();
+    app.UseWhen(context => !context.Request.Path.StartsWithSegments("/health"),
+        branch => branch.UseHttpsRedirection());
+
+    foreach (var path in new[] { "/health/live", "/health/ready", "/api/bebidas", "/api/categorias" })
+    {
+        app.MapMethods(path, [HttpMethods.Options], () => Results.StatusCode(StatusCodes.Status503ServiceUnavailable))
+            .WithOrder(-1)
+            .WithMetadata(new MaintenanceReadAttribute());
+    }
+}
+app.UseCors(MaintenanceMiddleware.CorsPolicy);
 app.UseAuthentication();
 
 app.UseAuthorization();

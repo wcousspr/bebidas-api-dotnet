@@ -12,6 +12,7 @@ using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Concurrency;
 using crudEbancoDist8.Interface;
 using crudEbancoDist8.Idempotency;
+using crudEbancoDist8.Middlewares;
 using Microsoft.Extensions.Options;
 
 namespace crudEbancoDist8.Controllers
@@ -36,6 +37,7 @@ namespace crudEbancoDist8.Controllers
         }
 
         [AllowAnonymous]
+        [MaintenanceRead]
         [HttpGet]
         public async Task<ActionResult<IEnumerable<ReadBebidaDto>>> GetBebidas()
         {

@@ -22,6 +22,7 @@ O backend lê as configurações abaixo. Use o gerenciador de segredos do ambien
 | `Compartilhamento__ApiBaseUrl`, `Compartilhamento__FrontendBaseUrl` | Origens públicas HTTP(S) usadas nos links e metadados de compartilhamento. Confira também se a origem do frontend está permitida pela política CORS da API. |
 | `Cloudinary__CloudName`, `Cloudinary__ApiKey`, `Cloudinary__ApiSecret` | Configuração usada nas operações de imagem. |
 | `ASPNETCORE_ENVIRONMENT` | O ambiente efetivo da API deve ser `Production` no Render. |
+| `Maintenance__Enabled` | `true` permite somente as quatro rotas documentadas de leitura. Padrão `false`. A alteração é lida no próximo startup. |
 | `ASPNETCORE_HTTP_PORTS`, `Logging__LogLevel__*` | Ajustes operacionais quando necessários. Confira a porta com o Render e preserve os filtros de logging do projeto. |
 
 O Console administrativo tem configuração separada, descrita no [README](../README.md#provisionamento-do-primeiro-administrador). O repositório da API não define o nome da variável de build usada pelo frontend para apontar para a API. Confira esse valor no projeto do frontend.
@@ -41,6 +42,8 @@ As consultas e gravações normais têm uma estratégia de até cinco retentativ
 
 <a id="logs-e-diagnostico"></a>
 ## Logs e diagnóstico
+
+Em manutenção, o worker de Identity verifica `Admin` e `User` por leitura no startup. Cada requisição de readiness reavalia as duas roles na mesma consulta e conexão da sonda PostgreSQL, dentro do orçamento existente de três segundos. Uma role ausente retorna `503`. Após a restauração por um operador, a próxima sonda bem-sucedida retorna `200`. Liveness continua independente do banco. Fora da manutenção, readiness mantém a verificação de inicialização do worker e `SELECT 1`. A compactação de recibos é agendada ao final de criações confirmadas. Os eventos de nível Debug `CatalogCleanupScheduled` e `CatalogCleanupStarted` distinguem agendamento de início. Drene os callbacks que já estavam ativos no processo anterior.
 
 No ambiente `Production`, a API emite JSON no console. Busque por horário UTC, rota parametrizada, método, status, duração e `TraceId`. Falhas inesperadas usam nível Error. Respostas `429` e `503` usam Warning. Sondagens bem-sucedidas não geram evento HTTP. A prontidão com erro identifica a verificação afetada apenas nos logs. O mesmo identificador do evento HTTP aparece no campo `traceId` de `ProblemDetails` quando aplicável. Respostas do proxy ou alguns erros de autenticação podem não ter esse campo.
 

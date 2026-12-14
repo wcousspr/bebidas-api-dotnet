@@ -1,6 +1,10 @@
 using crudEbancoDist.Data;
+using crudEbancoDist8.Authorization;
 using crudEbancoDist8.Data;
+using crudEbancoDist8.Middlewares;
+using crudEbancoDist8.Options;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Identity;
 using Npgsql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -12,7 +16,7 @@ public static class OperationalHealthExtensions
     private const string ReadyTag = "ready";
     internal static readonly object ReadinessCauseKey = new();
 
-    public static void AddOperationalHealth(this IServiceCollection services, bool testing)
+    public static void AddOperationalHealth(this IServiceCollection services, bool testing, bool maintenance = false)
     {
         services.AddSingleton(new RoleInitializationState(testing));
         if (!testing)
@@ -21,17 +25,21 @@ public static class OperationalHealthExtensions
             services.AddHostedService<RoleInitializationService>();
         }
 
-        services.AddHealthChecks()
-            .AddCheck<RoleInitializationCheck>("role-initialization", tags: [ReadyTag])
-            .AddCheck<SqlReadinessCheck>("sql-readiness", tags: [ReadyTag],
-                timeout: TimeSpan.FromSeconds(3));
+        var checks = services.AddHealthChecks();
+        if (!maintenance)
+            checks.AddCheck<RoleInitializationCheck>("role-initialization", tags: [ReadyTag]);
+
+        checks.AddCheck<SqlReadinessCheck>("sql-readiness", tags: [ReadyTag],
+            timeout: TimeSpan.FromSeconds(3));
     }
 
     public static void MapOperationalHealth(this WebApplication app)
     {
-        app.MapHealthChecks("/health/live", CreateOptions(_ => false)).AllowAnonymous();
+        app.MapHealthChecks("/health/live", CreateOptions(_ => false))
+            .WithMetadata(new MaintenanceReadAttribute()).AllowAnonymous();
         app.MapHealthChecks("/health/ready",
-            CreateOptions(check => check.Tags.Contains(ReadyTag))).AllowAnonymous();
+            CreateOptions(check => check.Tags.Contains(ReadyTag)))
+            .WithMetadata(new MaintenanceReadAttribute()).AllowAnonymous();
     }
 
     public static void UseRoleInitializationGate(this WebApplication app)
@@ -83,7 +91,8 @@ internal sealed class RoleInitializationCheck(RoleInitializationState state) : I
         Task.FromResult(state.IsReady ? HealthCheckResult.Healthy() : HealthCheckResult.Unhealthy());
 }
 
-internal sealed class SqlReadinessCheck(AppDbContext db) : IHealthCheck
+internal sealed class SqlReadinessCheck(AppDbContext db, ILookupNormalizer normalizer,
+    MaintenanceMode? maintenance = null) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context, CancellationToken cancellationToken)
@@ -96,9 +105,23 @@ internal sealed class SqlReadinessCheck(AppDbContext db) : IHealthCheck
         await using var connection = new NpgsqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT 1";
         command.CommandTimeout = 3;
-        await command.ExecuteScalarAsync(cancellationToken);
+        if (maintenance?.Enabled == true)
+        {
+            command.CommandText = """
+                SELECT EXISTS (SELECT 1 FROM catalog."AspNetRoles" WHERE "NormalizedName" = @admin)
+                   AND EXISTS (SELECT 1 FROM catalog."AspNetRoles" WHERE "NormalizedName" = @member)
+                """;
+            command.Parameters.AddWithValue("admin", normalizer.NormalizeName(AppRoles.Admin)!);
+            command.Parameters.AddWithValue("member", normalizer.NormalizeName(AppRoles.User)!);
+            if (await command.ExecuteScalarAsync(cancellationToken) is not true)
+                return HealthCheckResult.Unhealthy("Roles obrigatórias ausentes.");
+        }
+        else
+        {
+            command.CommandText = "SELECT 1";
+            await command.ExecuteScalarAsync(cancellationToken);
+        }
         return HealthCheckResult.Healthy();
     }
 }

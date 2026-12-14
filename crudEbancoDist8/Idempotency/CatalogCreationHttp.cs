@@ -140,6 +140,7 @@ public sealed class CatalogCreationHttp(
                 var cleanupLogger = logger;
                 var stopping = lifetime.ApplicationStopping;
                 context.Response.OnCompleted(() => CleanupAsync(scopeFactory, cleanupLogger, stopping));
+                logger.LogDebug(new EventId(3100, "CatalogCleanupScheduled"), "Limpeza oportunista agendada.");
                 return Replay(controller, result.Snapshot!);
             case CatalogExecutionOutcome.Replayed:
                 return Replay(controller, result.Snapshot!);
@@ -193,6 +194,7 @@ public sealed class CatalogCreationHttp(
 
     private static async Task CleanupAsync(IServiceScopeFactory scopes, ILogger logger, CancellationToken stopping)
     {
+        logger.LogDebug(new EventId(3101, "CatalogCleanupStarted"), "Callback de limpeza oportunista iniciado.");
         try
         {
             await using var scope = scopes.CreateAsyncScope();

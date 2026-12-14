@@ -29,6 +29,16 @@ O deploy automático é acionado por alterações na branch vinculada quando o r
 [Deploy automático no Render](https://render.com/docs/deploys) · [Health checks no Render](https://render.com/docs/health-checks)
 
 <a id="validacao-apos-publicacao"></a>
+## Modo de manutenção
+
+Configure `Maintenance__Enabled=true` antes de iniciar um binário que contém o middleware. O backend valida a variável de ambiente e o valor efetivo na inicialização. Valores inválidos ou uma discordância entre ambos impedem o startup, inclusive se um argumento tentar sobrescrever a variável. Confira o SHA e o evento estruturado `MaintenanceEnabled` nos logs. Para desativar, alinhe a variável e as demais fontes em `false` e inicie novamente o mesmo SHA sob as proteções da janela.
+
+Enquanto o modo estiver ativo, o acesso direto à API só permite `GET /health/live`, `GET /health/ready`, `GET /api/bebidas`, `GET /api/categorias` e preflight CORS de `GET` para essas rotas a partir de uma origem configurada. Login, registro, CRUD, uploads, recuperação e rotas desconhecidas recebem `503` com ProblemDetails, `traceId` e `Cache-Control: no-store`. O compartilhamento de produto fica fora da lista inicial.
+
+Feche o ingresso do binário anterior, drene requisições, transações e callbacks em andamento e verifique o destino efetivo antes da troca. Para a validação inicial, mantenha o usuário PostgreSQL em leitura, incluindo o bloqueio de atualização de recibos e consumo de sequências, e retire do processo as credenciais de escrita do Cloudinary. Restaure a configuração final sob a barreira após os testes de leitura. Em versões sem este middleware, use uma proteção de ingresso independente ou mantenha o serviço suspenso. [Sequência do corte e rollback](POSTGRESQL-CUTOVER.md#4-validar-e-publicar-manualmente)
+
+O teste de manutenção observa os comandos Npgsql no PostgreSQL descartável, incluindo a sondagem SQL feita sem EF, e verifica as permissões efetivas de tabela, coluna e sequência. Também compara os dados e o estado das sequências e observa os eventos de agendamento e início da compactação, com controles positivos. A evidência cobre as requisições e o ciclo de execução exercitados. A validação de permissões efetivas e a drenagem no ambiente de publicação continuam necessárias.
+
 ## Validação após publicação
 
 1. Pelo domínio público, confirme `200 ok` em `GET /health/live` e `GET /health/ready`, sem redirecionamento nem cache. Readiness confirma o seed e o acesso SQL. Se retornar `503`, confira [operação e diagnóstico](OPERATIONS.md#logs-e-diagnostico) antes de aprovar a publicação.

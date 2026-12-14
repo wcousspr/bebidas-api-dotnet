@@ -10,6 +10,8 @@ API REST para gerenciamento de bebidas e categorias, desenvolvida com **ASP.NET 
 - [Migração Azure SQL → PostgreSQL e configuração do Supabase](docs/POSTGRESQL-MIGRATION.md)
 - [Runbook do corte definitivo e rollback](docs/POSTGRESQL-CUTOVER.md)
 
+O backend aceita `Maintenance__Enabled=true` para restringir o tráfego a quatro consultas de leitura enquanto a operação é validada. O valor padrão é `false` e cada mudança exige nova inicialização do processo. Um valor inválido ou em conflito com a configuração efetiva impede a inicialização. Veja [como ativar e desativar a manutenção](docs/DEPLOYMENT.md#modo-de-manutenção).
+
 ## Tecnologias
 
 - C# e .NET 10 LTS / ASP.NET Core Web API
